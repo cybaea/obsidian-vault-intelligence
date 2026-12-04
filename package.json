@@ -92,7 +92,7 @@
     "katex": "0.19.1",
     "smol-toml": "^1.9.1",
     "vite": "$vite",
-    "@vitejs/plugin-vue": "^6.0.11",
+    "@vitejs/plugin-vue": "^6.1.1",
     "vitepress": "2.0.0-alpha.21",
     "protobufjs": "$protobufjs",
     "uuid": "^14.0.3",
