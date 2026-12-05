@@ -1,4 +1,7 @@
-version: 1.0.0
+version: 1.1.0
+settings:
+  goose_provider: ollama_cloud
+  goose_model: deepseek-v4.1-flash
 title: "Review Renovate Pull Request"
 description: "Carefully review, research, locally rebase, and verify a Renovate dependency pull request."
 parameters:
@@ -42,7 +45,7 @@ instructions: |
      Parse the PR body or `package.json` diff to identify exactly which packages are being upgraded.
 
   4. Research release notes and breaking changes
-     Search the web or the package's changelogs. Look for "breaking changes", "migration guide", or security fixes.
+     Find the package's repository with `npm view PACKAGE repository.url` and check changelogs via `gh release list -R OWNER/REPO` (or `gh release view --repo OWNER/REPO`). If that does not provide release notes, enable `googlesearch` via `extensionmanager` and search the web. Look for "breaking changes", "migration guide", or security fixes.
      Include your findings in the final report, especially if there are potential breaking changes or security implications. If the PR is a security fix, identify the CVE or GHSA ID and include it in the report.
 
   5. Codebase impact analysis

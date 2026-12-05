@@ -1,4 +1,7 @@
-version: 1.0.0
+version: 1.1.0
+settings:
+  goose_provider: ollama_cloud
+  goose_model: glm-5.3-flash
 title: "Audit PR Review Before Auto-Merge"
 description: "Adversarial second-opinion check comparing a PR diff and CI status against the posted review comment."
 parameters:
@@ -17,7 +20,7 @@ instructions: |
      ```bash
      gh pr view {{ pr_number }} --json number,title,author,isDraft,mergeable,files,statusCheckRollup,comments \
        --jq '{number, title, author: .author.login, isDraft, mergeable, files: [.files[].path], checks: [.statusCheckRollup[]? | {name: (.name // .context), status, conclusion}], last_comment: .comments[-1].body}'
-     git fetch origin main --quiet && gh pr diff {{ pr_number }} | head -n 200
+     git fetch origin main --quiet && gh pr diff {{ pr_number }} | awk '/^diff --git /{skip=($0 ~ /package-lock\.json/)} !skip' | head -n 200
      ```
 
   2. Audit for any red flags or contradictions between the diff/checks and `last_comment`:
