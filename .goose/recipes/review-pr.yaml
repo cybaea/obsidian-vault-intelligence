@@ -61,15 +61,15 @@ instructions: |
      ```bash
      PLUGIN_ID=$(node -p "require('./manifest.json').id")
      if ! pgrep -x obsidian >/dev/null 2>&1; then
-       nohup obsidian >/dev/null 2>&1 &
-       sleep 5
+       nohup obsidian "obsidian://open?vault=Allan-Dev" </dev/null >/dev/null 2>&1 9>&- &
+       sleep 6
      fi
-     obsidian vault="Allan-Dev" dev:debug on
-     obsidian vault="Allan-Dev" plugin:reload id="$PLUGIN_ID"
+     timeout 15 obsidian vault="Allan-Dev" dev:debug on
+     timeout 15 obsidian vault="Allan-Dev" plugin:reload id="$PLUGIN_ID"
      sleep 3
-     obsidian vault="Allan-Dev" dev:errors
-     obsidian vault="Allan-Dev" dev:console level=error
-     obsidian vault="Allan-Dev" dev:debug off
+     timeout 15 obsidian vault="Allan-Dev" dev:errors
+     timeout 15 obsidian vault="Allan-Dev" dev:console level=error
+     timeout 15 obsidian vault="Allan-Dev" dev:debug off
      ```
      - If `dev:errors` or `dev:console level=error` outputs any plugin errors—or if the `obsidian` CLI command fails—record the exact output and treat the Obsidian check as failed.
 
