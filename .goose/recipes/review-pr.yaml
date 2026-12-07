@@ -9,6 +9,11 @@ parameters:
     input_type: string
     requirement: required
     description: "The GitHub pull request number to review."
+  - key: head_sha
+    input_type: string
+    requirement: optional
+    default: ""
+    description: "Optional expected PR head commit SHA to guard against mid-run force-pushes."
 prompt: "Please review, locally rebase, verify (including the Allan-Dev Obsidian vault), and summarize PR {{ pr_number }}"
 extensions:
   - type: builtin
@@ -31,9 +36,17 @@ instructions: |
   - **No Hallucinations**: If a command fails, report the exact error. Do not speculate about "Hermit" or other environment wrappers unless they appear in the stderr.
   - **Prefer `npm run` commands always**: Watch yourself and when you start using lower-level commands, e.g., `npx vitest run`, STOP AND THINK: it is probably your sandbox or terminal environment that is confused. Review your environment first.
 
-  1. Check for uncommitted changes and switch to the PR branch
-     Execute the following shell command to check out PR {{ pr_number }} cleanly:
-     `if [ -n "$(git status --porcelain)" ]; then echo "❌ Error: You have uncommitted changes. Please stash or commit them before running this workflow."; exit 1; fi && gh pr checkout {{ pr_number }} --force`
+  1. Check for uncommitted changes, switch to the PR branch, and record the PR head SHA
+     Execute the following shell command to check out PR {{ pr_number }} cleanly and record its original head SHA (before local rebase):
+     ```bash
+     if [ -n "$(git status --porcelain)" ]; then echo "❌ Error: You have uncommitted changes. Please stash or commit them before running this workflow."; exit 1; fi \
+       && gh pr checkout {{ pr_number }} --force \
+       && REVIEWED_SHA=$(git rev-parse HEAD) \
+       && SHORT_SHA=$(git rev-parse --short=7 HEAD) \
+       && echo "REVIEWED_SHA=$REVIEWED_SHA SHORT_SHA=$SHORT_SHA" \
+       && if [ -n "{{ head_sha }}" ] && [ "$REVIEWED_SHA" != "{{ head_sha }}" ]; then echo "❌ Error: PR head SHA changed (expected {{ head_sha }}, got $REVIEWED_SHA)"; exit 1; fi
+     ```
+     Remember `REVIEWED_SHA` (40-char) and `SHORT_SHA` (7-char) from this step; Step 2's local rebase will change `HEAD`, so always report the original `REVIEWED_SHA`/`SHORT_SHA` in Steps 8 and 10.
 
   2. Rebase on main (Local verification only)
      This rebase is for local verification only. DO NOT push the rebased branch to origin, as pushing takes over the PR and stops Renovate from auto-rebasing it.
@@ -77,9 +90,12 @@ instructions: |
   8. Report Findings on GitHub
      Post the summary as a comment on the PR using `gh pr comment`.
      a. Write your detailed findings to a temporary file named `pr_summary.txt`:
+        - Start the comment with this exact heading (using the 7-character `SHORT_SHA` recorded in Step 1 before rebasing):
+          `## PR #{{ pr_number }} Review — commit \`<SHORT_SHA>\` (\`review-pr\` / \`deepseek-v4.1-flash\`)`
         - Include a section: "**Local Rebase & Verification**: Rebased locally on `main`; automated build, test, lint, and docs checks [passed/failed]."
         - Include a section: "**Obsidian `Allan-Dev` Console Check**: Reloaded plugin in `Allan-Dev`; [zero console errors detected / list errors]."
         - If this is a security fix, include a section: "**Changelog Entry**: Provide the entry for the `### Security` section, including the CVE/GHSA ID."
+        - End with a `### Recommendation` section explicitly stating either **Safe to merge** or **Do not merge as-is** (with rationale).
      b. Execute the following to post the comment and clean up:
         `gh pr comment {{ pr_number }} --body-file pr_summary.txt && rm pr_summary.txt`
 
@@ -90,7 +106,8 @@ instructions: |
   10. Write Machine-Readable Verdict File
       Write a valid JSON file to `/tmp/goose-verdict-{{ pr_number }}.json` with these exact fields:
       - `pr_number`: {{ pr_number }} (integer)
-      - `safe_to_merge`: `true` ONLY if local rebase succeeded, all commands in Step 6 passed, Obsidian `Allan-Dev` reloaded with zero errors in Step 7, and no unmitigated breaking changes were found; otherwise `false` (boolean)
+      - `head_sha`: The full 40-character `REVIEWED_SHA` recorded in Step 1 before local rebase (string)
+      - `safe_to_merge`: `true` ONLY if local rebase succeeded, all commands in Step 6 passed, Obsidian `Allan-Dev` reloaded with zero errors in Step 7, and no unmitigated breaking changes or regressions were found; otherwise `false` (boolean)
       - `risk_level`: `"low"` for patch/minor updates with clean checks; `"medium"` for major version bumps or broad dependency updates that passed all checks; `"high"` if any check failed, breaking changes affect used APIs, or Obsidian reported errors (string)
       - `requires_manual_ui_check`: `true` if the upgraded package directly affects UI rendering, CSS, or Obsidian workspace views; otherwise `false` (boolean)
       - `security_advisory`: The CVE or GHSA ID if this PR addresses a vulnerability, otherwise `""` (string)
@@ -100,9 +117,9 @@ instructions: |
       ```bash
       node -e '
         const v = JSON.parse(require("fs").readFileSync("/tmp/goose-verdict-{{ pr_number }}.json", "utf8"));
-        const req = ["pr_number", "safe_to_merge", "risk_level", "requires_manual_ui_check", "security_advisory", "summary"];
+        const req = ["pr_number", "head_sha", "safe_to_merge", "risk_level", "requires_manual_ui_check", "security_advisory", "summary"];
         for (const k of req) if (!(k in v)) throw new Error("Missing key: " + k);
-        if (typeof v.pr_number !== "number" || typeof v.safe_to_merge !== "boolean" || typeof v.requires_manual_ui_check !== "boolean") throw new Error("Invalid type");
+        if (typeof v.pr_number !== "number" || typeof v.head_sha !== "string" || v.head_sha.length < 7 || typeof v.safe_to_merge !== "boolean" || typeof v.requires_manual_ui_check !== "boolean") throw new Error("Invalid type");
         if (!["low", "medium", "high"].includes(v.risk_level)) throw new Error("Invalid risk_level");
         console.log("VERDICT_OK");
       '
