@@ -84,10 +84,10 @@
     "@huggingface/transformers": "4.3.2"
   },
   "overrides": {
-    "global-agent": "^4.1.8",
+    "global-agent": "^4.1.10",
     "esbuild": "0.28.2",
     "lodash-es": "4.18.1",
-    "minimatch": "^11.0.12",
+    "minimatch": "^11.0.13",
     "glob": "^15.0.3",
     "katex": "0.19.1",
     "smol-toml": "^1.9.1",
