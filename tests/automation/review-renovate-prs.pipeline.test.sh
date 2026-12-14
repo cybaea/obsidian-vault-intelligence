@@ -91,6 +91,9 @@ for stub in notify-send obsidian pgrep sleep git; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/$stub"
 done
 
+# Passthrough timeout so the rehearsal does not depend on coreutils (macOS ships gtimeout).
+printf '#!/usr/bin/env bash\nshift\nexec "$@"\n' > "$BIN/timeout"
+
 # git show must return a lockfile without metadata regressions.
 cat > "$BIN/git" <<'STUB'
 #!/usr/bin/env bash
