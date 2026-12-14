@@ -188,6 +188,37 @@ post_decision_comment 809 baddcafe inconclusive "review-pr / test-model" \
 check 3 "$(comment_count)" "inconclusive review posts a comment"
 lacks "$STUB_DIR/comment-3.md" "Action required" "inconclusive review asks for no manual merge"
 
+# --- Recipe contracts -------------------------------------------------------
+# The script reads the verdict with defaults, so a key the recipe never writes
+# would fail silently. Keep the two in step.
+REVIEW_RECIPE="$REPO_ROOT/.goose/recipes/review-pr.yaml"
+AUDIT_RECIPE="$REPO_ROOT/.goose/recipes/audit-merge.yaml"
+
+for key in pr_number head_sha safe_to_merge risk_level requires_manual_ui_check \
+  ui_surface_unused environment_failure blocking_reason security_advisory summary; do
+  contains "$REVIEW_RECIPE" "\`$key\`" "review recipe documents ${key}"
+done
+
+req_line=$(grep -F 'const req = [' "$REVIEW_RECIPE" || true)
+for key in safe_to_merge risk_level requires_manual_ui_check ui_surface_unused \
+  environment_failure blocking_reason; do
+  case "$req_line" in
+    *"\"$key\""*) printf 'ok   validator requires %s\n' "$key" ;;
+    *)
+      printf 'FAIL validator does not require %s\n' "$key" >&2
+      FAILURES=$((FAILURES + 1))
+      ;;
+  esac
+done
+
+for tier in low low-deps medium high; do
+  contains "$REVIEW_RECIPE" "\`\"$tier\"\`" "review recipe names the ${tier} tier"
+done
+
+contains "$AUDIT_RECIPE" 'startswith("## PR #")' "audit selects the review comment explicitly"
+lacks "$AUDIT_RECIPE" '.comments[-1]' "audit does not audit the last comment blindly"
+contains "$AUDIT_RECIPE" 'low-deps' "audit knows the low-deps tier"
+
 if [ "$FAILURES" -ne 0 ]; then
   printf '%d test failure(s)\n' "$FAILURES" >&2
   exit 1
