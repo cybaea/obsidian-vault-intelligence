@@ -14,33 +14,37 @@ parameters:
     requirement: optional
     default: ""
     description: "Optional expected PR head commit SHA to verify against the PR and latest review comment."
-prompt: "Audit PR {{ pr_number }} and its latest review comment to decide if auto-merge is justified."
+prompt: "Audit PR {{ pr_number }} and its latest `review-pr` review comment to decide if auto-merge is justified."
 extensions:
   - type: builtin
     name: developer
 instructions: |
   You are a strict release-gate auditor. Your job is to **disprove** that PR {{ pr_number }} is safe for unattended auto-merge. Do NOT modify any files in the repository or run builds.
 
-  1. Fetch the PR metadata, diff, CI checks, and latest comment in a single shell command:
+  1. Fetch the PR metadata, diff, CI checks, and the latest review comment in a single shell command:
      ```bash
      gh pr view {{ pr_number }} --json number,title,author,isDraft,mergeable,headRefOid,files,statusCheckRollup,comments \
-       --jq '{number, title, author: .author.login, isDraft, mergeable, headRefOid, shortSha: (.headRefOid[0:7]), files: [.files[].path], checks: [.statusCheckRollup[]? | {name: (.name // .context), status, conclusion}], last_comment: .comments[-1].body}'
+       --jq '{number, title, author: .author.login, isDraft, mergeable, headRefOid, shortSha: (.headRefOid[0:7]), files: [.files[].path], checks: [.statusCheckRollup[]? | {name: (.name // .context), status, conclusion}], review_comment: ([.comments[] | select(.body | startswith("## PR #"))] | last | .body)}'
      git fetch origin main --quiet && gh pr diff {{ pr_number }} | awk '/^diff --git /{skip=($0 ~ /package-lock\.json/)} !skip' | head -n 200
      ```
+     `review_comment` is the most recent comment posted by `review-pr`, which always starts with `## PR #`. Automation decision comments are excluded on purpose: they record a previous conclusion (and contain `<!-- goose-decision:`), so they must never be audited as evidence about the code.
 
-  2. Audit for any red flags or contradictions between the diff/checks and `last_comment`:
+  2. Audit for red flags or contradictions between the diff, the checks, and `review_comment`:
      - Author is not `app/renovate`, PR is a draft, or `mergeable` is not `MERGEABLE`.
-     - If `{{ head_sha }}` is non-empty and `headRefOid` does not match `{{ head_sha }}` (a force-push occurred after review).
+     - If `{{ head_sha }}` is non-empty and `headRefOid` does not match `{{ head_sha }}` (a force-push occurred after the review).
      - Any GitHub status check has `conclusion` of `FAILURE`, `ERROR`, `TIMED_OUT`, `CANCELLED`, `ACTION_REQUIRED`, or `STARTUP_FAILURE`.
-     - Any source/runtime file (`src/**`, `manifest.json`, `esbuild.config.mjs`) was modified, or `package.json` shows a **major** version bump (`^1.x` -> `^2.x` or `0.x` -> `0.y`).
-     - `last_comment` is missing, truncated, does not reference the current `shortSha` (indicating a stale comment from an earlier commit or a non-review comment), or shows any failed verification step (tests, lint, docs, or Obsidian `Allan-Dev` console check).
-     - `last_comment` recommends against merging (e.g., "Do not merge", "hold", "reject") or reports any regression (such as stripped lockfile integrity hashes), even if all automated checks passed.
-     - `last_comment` claims a package is dev-only when `package.json` lists it under `dependencies` rather than `devDependencies`.
+     - Any source/runtime file (`src/**`, `manifest.json`, `esbuild.config.mjs`) was modified.
+     - `package.json` shows a major version bump (`^1.x` -> `^2.x` or `0.x` -> `0.y`), or a package appears under `dependencies` while `review_comment` declares the change dev-only.
+     - `review_comment` is missing or does not reference the current `shortSha` (a stale review from an earlier commit).
+     - `review_comment` shows any failed verification step (tests, lint, docs, or the Obsidian `Allan-Dev` console check).
+     - `review_comment` recommends against merging (for example "Do not merge", "hold", "reject") or reports a regression such as stripped lockfile integrity hashes, even when every check passed.
+     - `review_comment` declares no risk tier (`low`, `low-deps`, `medium`, or `high`) in a `Risk tier` line, or declares a tier that contradicts the diff: `low` while a runtime `dependencies` package changed, or `high` while every check passed and no source file changed.
+     - A recommended manual UI smoke check is not by itself a red flag when `review_comment` states that the changed UI API is unused and quotes the search that proves it. It is a red flag when the comment says the changed behaviour is exercised by code in `src/`.
 
   3. Write `/tmp/goose-audit-{{ pr_number }}.json` with exact fields:
      - `pr_number`: {{ pr_number }} (integer)
      - `approved`: `true` ONLY if zero red flags were found above; otherwise `false` (boolean)
-     - `reason`: One concise sentence explaining why auto-merge is approved or blocked (string)
+     - `reason`: One concise sentence explaining why auto-merge is approved or blocked. When approving, state the risk tier you verified (string)
 
      Validate the file:
      ```bash

@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# End-to-end rehearsal of scripts/review-renovate-prs.sh with stubbed goose/gh/git.
+#
+# Verifies the behaviour that was missing for Renovate PRs 805 and 806: a PR the
+# review holds must be labelled, recorded as held, and reported on GitHub with the
+# manual merge command, and a second run must not repeat any of it.
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
+RUNNER="$REPO_ROOT/scripts/review-renovate-prs.sh"
+
+WORK=$(mktemp -d /tmp/goose-renovate-pipeline-XXXXXX)
+trap 'rm -rf "$WORK" /tmp/goose-verdict-99*.json /tmp/goose-audit-99*.json' EXIT
+
+BIN="$WORK/bin"
+mkdir -p "$BIN"
+export STUB_DIR="$WORK/stub"
+mkdir -p "$STUB_DIR"
+
+cat > "$BIN/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+state="$STUB_DIR"
+case "$*" in
+  "pr list"*)
+    cat "$state/prs"
+    ;;
+  "pr view"*"--json comments"*)
+    if [ -s "$state/bodies" ]; then cat "$state/bodies"; fi
+    ;;
+  "pr view"*"--json state,isDraft"*)
+    cat "$state/live.json"
+    ;;
+  "pr comment"*)
+    count=$(cat "$state/comment-count" 2>/dev/null || echo 0)
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$state/comment-count"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --body-file)
+          cp "$2" "$state/comment-$count.md"
+          cat "$2" >> "$state/bodies"
+          printf '\n' >> "$state/bodies"
+          shift 2
+          ;;
+        *) shift ;;
+      esac
+    done
+    ;;
+  "pr edit"*)
+    printf '%s\n' "$*" >> "$state/edits"
+    ;;
+  "pr merge"*)
+    printf '%s\n' "$*" >> "$state/merges"
+    ;;
+esac
+exit 0
+STUB
+
+# goose writes the verdict or audit JSON that the fixture points at.
+cat > "$BIN/goose" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+pr=""
+recipe=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --params)
+      case "$2" in
+        pr_number=*) pr="${2#pr_number=}" ;;
+      esac
+      shift 2
+      ;;
+    --recipe)
+      recipe="$2"
+      shift 2
+      ;;
+    *) shift ;;
+  esac
+done
+printf 'goose %s %s\n' "$(basename "$recipe")" "$pr" >> "$STUB_DIR/goose-runs"
+case "$recipe" in
+  *review-pr.yaml) cp "$STUB_DIR/verdict.json" "/tmp/goose-verdict-${pr}.json" ;;
+  *audit-merge.yaml) cp "$STUB_DIR/audit.json" "/tmp/goose-audit-${pr}.json" ;;
+esac
+exit 0
+STUB
+
+for stub in notify-send obsidian pgrep sleep git; do
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/$stub"
+done
+
+# git show must return a lockfile without metadata regressions.
+cat > "$BIN/git" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "show" ]; then
+  printf '%s\n' '{"packages":{"":{"name":"fixture"},"node_modules/a":{"version":"1.0.0","integrity":"sha512-a","resolved":"https://example.invalid/a"}}}'
+  exit 0
+fi
+exit 0
+STUB
+
+chmod +x "$BIN"/*
+
+export PATH="$BIN:$PATH"
+export RENOVATE_REPO="test/repo"
+export RENOVATE_WORKDIR="$WORK/worktree"
+export RENOVATE_LOCK_FILE="$WORK/lock"
+mkdir -p "$RENOVATE_WORKDIR"
+
+FAILURES=0
+
+check() {
+  local expected="$1"
+  local actual="$2"
+  local label="$3"
+  if [ "$expected" = "$actual" ]; then
+    printf 'ok   %s\n' "$label"
+  else
+    printf 'FAIL %s (expected %s, got %s)\n' "$label" "$expected" "$actual" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+contains() {
+  local file="$1"
+  local needle="$2"
+  local label="$3"
+  if grep -qF -- "$needle" "$file" 2>/dev/null; then
+    printf 'ok   %s\n' "$label"
+  else
+    printf 'FAIL %s (missing %s in %s)\n' "$label" "$needle" "$file" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+reset_stub() {
+  local pr="$1"
+  local sha="$2"
+  local verdict="$3"
+  local audit="$4"
+  local live="${5:-}"
+  rm -rf "$STUB_DIR"
+  mkdir -p "$STUB_DIR"
+  printf '%s:%s\n' "$pr" "$sha" > "$STUB_DIR/prs"
+  printf '%s\n' "$verdict" > "$STUB_DIR/verdict.json"
+  printf '%s\n' "$audit" > "$STUB_DIR/audit.json"
+  if [ -z "$live" ]; then
+    live=$(printf '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s","statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"SUCCESS"}]}' "$sha")
+  fi
+  printf '%s\n' "$live" > "$STUB_DIR/live.json"
+}
+
+GOOD_AUDIT='{"pr_number":991,"approved":true,"reason":"Lockfile-only refresh, tier low-deps confirmed."}'
+BAD_AUDIT='{"pr_number":991,"approved":false,"reason":"Review comment does not match the diff."}'
+
+# --- Scenario 1: the 806 case holds under policy and says so -----------------
+PR=991
+SHA=1111111111111111111111111111111111111111
+reset_stub "$PR" "$SHA" \
+  '{"pr_number":991,"head_sha":"1111111111111111111111111111111111111111","safe_to_merge":true,"risk_level":"low-deps","requires_manual_ui_check":true,"ui_surface_unused":true,"environment_failure":false,"blocking_reason":"","security_advisory":"","summary":"Lockfile refresh with sigma 4.1.0."}' \
+  "$GOOD_AUDIT"
+export RENOVATE_STATE_DIR="$WORK/state1"
+
+AUTO_MERGE_LEVELS="low" "$RUNNER" > "$WORK/run1.log" 2>&1
+check 0 "$?" "pipeline exits successfully"
+contains "$WORK/state1/reviewed.txt" "$PR:$SHA:held" "held outcome is recorded"
+contains "$STUB_DIR/goose-runs" "audit-merge.yaml" "a held low-deps PR still gets the adversarial audit"
+contains "$STUB_DIR/comment-1.md" "Approved, held for manual merge" "hold states that the audit approved"
+contains "$STUB_DIR/comment-1.md" "Action required" "hold tells the maintainer to merge"
+contains "$STUB_DIR/comment-1.md" "gh pr merge 991" "hold includes the merge command"
+contains "$STUB_DIR/comment-1.md" "low-deps" "hold repeats the risk tier"
+contains "$STUB_DIR/edits" "--add-label goose:held" "hold labels the pull request"
+
+runs_before=$(wc -l < "$STUB_DIR/goose-runs")
+AUTO_MERGE_LEVELS="low" "$RUNNER" > "$WORK/run1b.log" 2>&1
+check "$runs_before" "$(wc -l < "$STUB_DIR/goose-runs")" "second run does not review the same commit again"
+check 1 "$(cat "$STUB_DIR/comment-count")" "second run does not repeat the decision comment"
+
+# --- Scenario 2: widening the policy lets low-deps merge ---------------------
+reset_stub "$PR" "$SHA" \
+  '{"pr_number":991,"head_sha":"1111111111111111111111111111111111111111","safe_to_merge":true,"risk_level":"low-deps","requires_manual_ui_check":true,"ui_surface_unused":true,"environment_failure":false,"blocking_reason":"","security_advisory":"","summary":"Lockfile refresh with sigma 4.1.0."}' \
+  "$GOOD_AUDIT"
+export RENOVATE_STATE_DIR="$WORK/state2"
+
+AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run2.log" 2>&1
+check 0 "$?" "widened policy exits successfully"
+contains "$STUB_DIR/merges" "pr merge 991" "widened policy merges the PR"
+contains "$WORK/state2/reviewed.txt" "$PR:$SHA:merged" "merged outcome is recorded"
+contains "$STUB_DIR/edits" "--remove-label goose:held" "merge clears the held label"
+
+# --- Scenario 3: an unverified UI change holds on the UI gate ----------------
+reset_stub "$PR" "$SHA" \
+  '{"pr_number":991,"head_sha":"1111111111111111111111111111111111111111","safe_to_merge":true,"risk_level":"low","requires_manual_ui_check":true,"ui_surface_unused":false,"environment_failure":false,"blocking_reason":"","security_advisory":"","summary":"sigma styles behaviour change."}' \
+  "$GOOD_AUDIT"
+export RENOVATE_STATE_DIR="$WORK/state3"
+
+AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run3.log" 2>&1
+check 0 "$?" "UI gate exits successfully"
+if [ -f "$STUB_DIR/merges" ]; then
+  check "no merge" "merged $(wc -l < "$STUB_DIR/merges") PRs" "unverified UI change is never merged"
+else
+  check "no merge" "no merge" "unverified UI change is never merged"
+fi
+contains "$STUB_DIR/comment-1.md" "Held for manual UI check" "UI hold names the reason"
+
+# --- Scenario 4: an environment failure retries instead of holding -----------
+reset_stub "$PR" "$SHA" \
+  '{"pr_number":991,"head_sha":"1111111111111111111111111111111111111111","safe_to_merge":false,"risk_level":"medium","requires_manual_ui_check":true,"ui_surface_unused":false,"environment_failure":true,"blocking_reason":"npm ci could not reach the registry because DNS failed.","security_advisory":"","summary":"Verification could not complete."}' \
+  "$GOOD_AUDIT"
+export RENOVATE_STATE_DIR="$WORK/state4"
+
+AUTO_MERGE_LEVELS="low" "$RUNNER" > "$WORK/run4.log" 2>&1
+check 0 "$?" "environment failure exits successfully"
+contains "$WORK/state4/reviewed.txt" "$PR:$SHA:error" "environment failure is recorded as retryable"
+contains "$STUB_DIR/comment-1.md" "Review inconclusive" "environment failure is reported as inconclusive"
+if [ -f "$STUB_DIR/edits" ]; then
+  check "no label" "labelled $(wc -l < "$STUB_DIR/edits") times" "environment failure does not label the PR as held"
+else
+  check "no label" "no label" "environment failure does not label the PR as held"
+fi
+
+# --- Scenario 5: a rejected audit holds --------------------------------------
+reset_stub "$PR" "$SHA" \
+  '{"pr_number":991,"head_sha":"1111111111111111111111111111111111111111","safe_to_merge":true,"risk_level":"low","requires_manual_ui_check":false,"ui_surface_unused":false,"environment_failure":false,"blocking_reason":"","security_advisory":"","summary":"Dev-only patch."}' \
+  "$BAD_AUDIT"
+export RENOVATE_STATE_DIR="$WORK/state5"
+
+AUTO_MERGE_LEVELS="low" "$RUNNER" > "$WORK/run5.log" 2>&1
+check 0 "$?" "rejected audit exits successfully"
+contains "$STUB_DIR/comment-1.md" "Held for manual merge" "rejected audit holds the PR"
+contains "$STUB_DIR/comment-1.md" "Review comment does not match the diff." "rejected audit quotes the audit reason"
+if [ -f "$STUB_DIR/merges" ]; then
+  check "no merge" "merged $(wc -l < "$STUB_DIR/merges") PRs" "rejected audit never merges"
+else
+  check "no merge" "no merge" "rejected audit never merges"
+fi
+
+# --- Scenario 6: an unsafe verdict holds without spending an audit -----------
+reset_stub "$PR" "$SHA" \
+  '{"pr_number":991,"head_sha":"1111111111111111111111111111111111111111","safe_to_merge":false,"risk_level":"medium","requires_manual_ui_check":true,"ui_surface_unused":false,"environment_failure":false,"blocking_reason":"The Obsidian console check reported a plugin error.","security_advisory":"","summary":"Console error after reload."}' \
+  "$GOOD_AUDIT"
+export RENOVATE_STATE_DIR="$WORK/state6"
+
+AUTO_MERGE_LEVELS="low" "$RUNNER" > "$WORK/run6.log" 2>&1
+check 0 "$?" "unsafe verdict exits successfully"
+contains "$WORK/state6/reviewed.txt" "$PR:$SHA:held" "unsafe verdict is recorded as held"
+contains "$STUB_DIR/comment-1.md" "Held for manual merge" "unsafe verdict is reported on GitHub"
+contains "$STUB_DIR/comment-1.md" "Obsidian console check reported a plugin error" "hold quotes the blocking reason"
+contains "$STUB_DIR/edits" "--add-label goose:held" "unsafe verdict labels the pull request"
+if grep -qF "audit-merge.yaml" "$STUB_DIR/goose-runs" 2>/dev/null; then
+  check "no audit" "audit ran" "unsafe verdict skips the audit"
+else
+  check "no audit" "no audit" "unsafe verdict skips the audit"
+fi
+
+if [ "$FAILURES" -ne 0 ]; then
+  printf '%d pipeline test failure(s)\n' "$FAILURES" >&2
+  exit 1
+fi
+printf 'pipeline tests: all assertions passed\n'

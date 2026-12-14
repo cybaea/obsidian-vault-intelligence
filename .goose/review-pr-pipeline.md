@@ -1,0 +1,90 @@
+# Renovate review pipeline
+
+The `renovate-review` systemd user timer runs `scripts/review-renovate-prs.sh` every
+five minutes. The script reviews open Renovate pull requests in two phases, records the
+outcome of each commit, and reports every outcome back on the pull request.
+
+## Phases
+
+1. `review-pr.yaml` (`deepseek-v4.1-flash`) rebases the PR locally, runs `npm ci`, build,
+   test, lint and docs, reloads the plugin in the `Allan-Dev` vault, posts a review
+   comment, and writes `/tmp/goose-verdict-<pr>.json`.
+2. `audit-merge.yaml` (`glm-5.3-flash`) tries to disprove the review: it compares the
+   diff, the CI checks, and the most recent `## PR #` comment, then writes
+   `/tmp/goose-audit-<pr>.json`.
+
+The second phase runs for every PR that the review considers safe, not only for the ones
+eligible for auto-merge, so a manual merge also gets a second opinion.
+
+## Risk tiers
+
+The reviewer picks the first matching rule in `review-pr.yaml`.
+
+| Tier | Meaning | Auto-merge by default |
+|---|---|---|
+| `low` | patch/minor, no runtime `dependencies` change | yes |
+| `low-deps` | patch/minor, includes a runtime `dependencies` change judged harmless | no |
+| `medium` | major bump, or a runtime change that reaches code in `src/` | no |
+| `high` | failed check, Obsidian error, broken API usage | no |
+
+`low-deps` exists so that honest, low-impact runtime refreshes are not inflated to
+`medium`: they are reviewed, audited, and reported like any other PR, and they merge
+themselves once the tier is enabled. Breadth alone (many dev-only transitive updates) is
+still `low`.
+
+The script merges only when the review says `safe_to_merge`, the head commit has not
+moved, the live PR is mergeable with green checks, the lock file keeps its
+`resolved`/`integrity` metadata, the audit approves, the tier is listed in
+`AUTO_MERGE_LEVELS`, and either no UI check is required or the reviewer proved the
+changed UI code path is unused.
+
+## Reporting
+
+Every outcome other than a merge posts one idempotent decision comment on the pull
+request and labels it `goose:held`. The comment carries an HTML marker
+(`<!-- goose-decision:<kind>:<sha> -->`) so repeated runs never duplicate it, states the
+risk tier and the UI requirement, and for a hold includes the manual merge command.
+A merge clears the label.
+
+## State
+
+`~/.local/state/goose-renovate/` holds:
+
+- `reviewed.txt`: `pr:sha:outcome`, where the outcome is `merged`, `held`, `skipped`, or
+  `error`. `error` is retried on the next run. Two-field `pr:sha` entries from older
+  versions are treated as settled.
+- `notified.txt`: `pr:sha:kind`, so desktop notifications are sent once per outcome.
+- `pr-*.log` and `audit-*.log`: goose transcripts, pruned after 60 days.
+
+`--retry-held` re-evaluates PRs recorded as `held`, which is useful after widening the
+policy or changing a recipe.
+
+## Operating it
+
+Enable `low-deps` auto-merge without touching the script:
+
+```bash
+systemctl --user edit renovate-review.service
+# [Service]
+# Environment=AUTO_MERGE_LEVELS=low low-deps
+```
+
+Verify the policy without running a review:
+
+```bash
+npm run test:automation
+```
+
+The systemd unit runs the deployed copy. After changing the script in the repository,
+refresh it:
+
+```bash
+install -m 0755 scripts/review-renovate-prs.sh ~/.local/bin/review-renovate-prs.sh
+```
+
+## Tests
+
+`tests/automation/review-renovate-prs.test.sh` covers the reporting and state helpers.
+`tests/automation/review-renovate-prs.pipeline.test.sh` rehearses the whole ladder with
+stubbed `goose`, `gh`, and `git`, including the 805 and 806 cases. Both run as part of
+`npm test`.
