@@ -22,17 +22,34 @@ cat > "$BIN/gh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 state="$STUB_DIR"
-case "$*" in
-  "pr list"*)
+fields=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--json" ]; then fields="$a"; fi
+  prev="$a"
+done
+
+case "${1:-} ${2:-}" in
+  "pr list")
     cat "$state/prs"
     ;;
-  "pr view"*"--json comments"*)
-    if [ -s "$state/bodies" ]; then cat "$state/bodies"; fi
+  "pr view")
+    case "$fields" in
+      comments)
+        if [ -s "$state/bodies" ]; then cat "$state/bodies"; fi
+        ;;
+      state)
+        jq -r '.state' "$state/live.json"
+        ;;
+      state,headRefOid)
+        jq -r '.state + ":" + (.headRefOid[0:7])' "$state/live.json"
+        ;;
+      *)
+        cat "$state/live.json"
+        ;;
+    esac
     ;;
-  "pr view"*"--json state,isDraft"*)
-    cat "$state/live.json"
-    ;;
-  "pr comment"*)
+  "pr comment")
     count=$(cat "$state/comment-count" 2>/dev/null || echo 0)
     count=$((count + 1))
     printf '%s\n' "$count" > "$state/comment-count"
@@ -48,11 +65,16 @@ case "$*" in
       esac
     done
     ;;
-  "pr edit"*)
+  "pr edit")
     printf '%s\n' "$*" >> "$state/edits"
     ;;
-  "pr merge"*)
+  "pr merge")
     printf '%s\n' "$*" >> "$state/merges"
+    # NO_MERGE=1 simulates gh pr merge --auto queueing without merging.
+    if [ "${NO_MERGE:-0}" != "1" ]; then
+      jq '.state = "MERGED"' "$state/live.json" > "$state/live.tmp"
+      mv "$state/live.tmp" "$state/live.json"
+    fi
     ;;
 esac
 exit 0
@@ -87,9 +109,11 @@ esac
 exit 0
 STUB
 
-for stub in notify-send obsidian pgrep sleep git; do
+for stub in obsidian pgrep sleep git; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/$stub"
 done
+
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "$STUB_DIR/notifications"\n' > "$BIN/notify-send"
 
 # Passthrough timeout so the rehearsal does not depend on coreutils (macOS ships gtimeout).
 printf '#!/usr/bin/env bash\nshift\nexec "$@"\n' > "$BIN/timeout"
@@ -157,13 +181,14 @@ reset_stub() {
 }
 
 GOOD_AUDIT='{"pr_number":991,"approved":true,"reason":"Lockfile-only refresh, tier low-deps confirmed."}'
+LOW_DEPS_VERDICT='{"pr_number":991,"head_sha":"1111111111111111111111111111111111111111","safe_to_merge":true,"risk_level":"low-deps","requires_manual_ui_check":true,"ui_surface_unused":true,"environment_failure":false,"blocking_reason":"","security_advisory":"","summary":"Lockfile refresh with sigma 4.1.0."}'
 BAD_AUDIT='{"pr_number":991,"approved":false,"reason":"Review comment does not match the diff."}'
 
 # --- Scenario 1: the 806 case holds under policy and says so -----------------
 PR=991
 SHA=1111111111111111111111111111111111111111
 reset_stub "$PR" "$SHA" \
-  '{"pr_number":991,"head_sha":"1111111111111111111111111111111111111111","safe_to_merge":true,"risk_level":"low-deps","requires_manual_ui_check":true,"ui_surface_unused":true,"environment_failure":false,"blocking_reason":"","security_advisory":"","summary":"Lockfile refresh with sigma 4.1.0."}' \
+  "$LOW_DEPS_VERDICT" \
   "$GOOD_AUDIT"
 export RENOVATE_STATE_DIR="$WORK/state1"
 
@@ -184,7 +209,7 @@ check 1 "$(cat "$STUB_DIR/comment-count")" "second run does not repeat the decis
 
 # --- Scenario 2: widening the policy lets low-deps merge ---------------------
 reset_stub "$PR" "$SHA" \
-  '{"pr_number":991,"head_sha":"1111111111111111111111111111111111111111","safe_to_merge":true,"risk_level":"low-deps","requires_manual_ui_check":true,"ui_surface_unused":true,"environment_failure":false,"blocking_reason":"","security_advisory":"","summary":"Lockfile refresh with sigma 4.1.0."}' \
+  "$LOW_DEPS_VERDICT" \
   "$GOOD_AUDIT"
 export RENOVATE_STATE_DIR="$WORK/state2"
 
@@ -258,6 +283,38 @@ if grep -qF "audit-merge.yaml" "$STUB_DIR/goose-runs" 2>/dev/null; then
 else
   check "no audit" "no audit" "unsafe verdict skips the audit"
 fi
+
+# --- Scenario 7: a PR merged by hand before the run costs no review ----------
+reset_stub "$PR" "$SHA" \
+  "$LOW_DEPS_VERDICT" \
+  "$GOOD_AUDIT" \
+  '{"state":"MERGED","isDraft":false,"mergeable":"UNKNOWN","headRefOid":"1111111111111111111111111111111111111111","statusCheckRollup":[]}'
+export RENOVATE_STATE_DIR="$WORK/state7"
+
+AUTO_MERGE_LEVELS="low" "$RUNNER" > "$WORK/run7.log" 2>&1
+check 0 "$?" "already-merged PR exits successfully"
+contains "$WORK/state7/reviewed.txt" "$PR:$SHA:skipped" "already-merged PR is recorded as skipped"
+if [ -s "$STUB_DIR/goose-runs" ]; then
+  check "no review" "review ran" "already-merged PR spends no review"
+else
+  check "no review" "no review" "already-merged PR spends no review"
+fi
+if [ -s "$STUB_DIR/bodies" ]; then
+  check "no comment" "comment posted" "already-merged PR gets no decision comment"
+else
+  check "no comment" "no comment" "already-merged PR gets no decision comment"
+fi
+
+# --- Scenario 8: a queued --auto merge is retried, not recorded as merged ----
+reset_stub "$PR" "$SHA" \
+  "$LOW_DEPS_VERDICT" \
+  "$GOOD_AUDIT"
+export RENOVATE_STATE_DIR="$WORK/state8"
+
+NO_MERGE=1 AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run8.log" 2>&1
+check 0 "$?" "queued merge exits successfully"
+contains "$WORK/state8/reviewed.txt" "$PR:$SHA:error" "queued merge stays retryable"
+contains "$STUB_DIR/notifications" "Merge queued" "queued merge tells the desktop"
 
 if [ "$FAILURES" -ne 0 ]; then
   printf '%d pipeline test failure(s)\n' "$FAILURES" >&2

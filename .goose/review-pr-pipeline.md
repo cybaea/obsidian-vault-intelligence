@@ -32,6 +32,11 @@ The reviewer picks the first matching rule in `review-pr.yaml`.
 themselves once the tier is enabled. Breadth alone (many dev-only transitive updates) is
 still `low`.
 
+Before spending a review the script re-reads the PR state, so a pull request merged by
+hand, closed by Renovate, or force-pushed between listing and now is skipped instead of
+reviewed. A merge that `gh pr merge --auto` only queues is recorded as retryable rather
+than as merged, so the next run re-checks it.
+
 The script merges only when the review says `safe_to_merge`, the head commit has not
 moved, the live PR is mergeable with green checks, the lock file keeps its
 `resolved`/`integrity` metadata, the audit approves, the tier is listed in
@@ -66,8 +71,11 @@ Enable `low-deps` auto-merge without touching the script:
 ```bash
 systemctl --user edit renovate-review.service
 # [Service]
-# Environment=AUTO_MERGE_LEVELS=low low-deps
+# Environment=AUTO_MERGE_LEVELS=low,low-deps
 ```
+
+Both `low,low-deps` and `"low low-deps"` are accepted; prefer the comma form because a
+space needs quoting in a systemd `Environment=` line.
 
 Verify the policy without running a review:
 

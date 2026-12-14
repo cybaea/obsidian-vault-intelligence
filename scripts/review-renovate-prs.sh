@@ -22,9 +22,11 @@
 #   --self-test   Run the decision-table assertions and exit.
 #
 # Environment:
-#   AUTO_MERGE_LEVELS  Space-separated risk tiers eligible for unattended merge.
-#                      Default "low". Add "low-deps" to let reviewed, low-impact
-#                      runtime dependency bumps merge themselves.
+#   AUTO_MERGE_LEVELS  Space- or comma-separated risk tiers eligible for unattended
+#                      merge. Default "low". Add low-deps to let reviewed, low-impact
+#                      runtime dependency bumps merge themselves:
+#                        Environment=AUTO_MERGE_LEVELS=low,low-deps
+#                      (a comma needs no quoting in a systemd drop-in).
 set -euo pipefail
 
 REPO="${RENOVATE_REPO:-cybaea/obsidian-vault-intelligence}"
@@ -48,7 +50,9 @@ RETRY_HELD=0
 tier_merge_eligible() {
   local tier="$1"
   local level
-  for level in $AUTO_MERGE_LEVELS; do
+  # Accept both "low low-deps" and "low,low-deps"; the comma form needs no quoting
+  # in a systemd Environment= line.
+  for level in ${AUTO_MERGE_LEVELS//,/ }; do
     if [ "$level" = "$tier" ]; then
       return 0
     fi
@@ -150,6 +154,8 @@ run_self_test() {
 
   AUTO_MERGE_LEVELS="low low-deps"
   assert_eq merge "$(merge_stage true low-deps true true)" "low-deps merges once policy widens"
+  AUTO_MERGE_LEVELS="low,low-deps"
+  assert_eq merge "$(merge_stage true low-deps true true)" "comma-separated policy is accepted"
   assert_eq hold-ui "$(merge_stage true low-deps true false)" "policy widening never bypasses the UI gate"
   assert_eq hold-policy "$(merge_stage true medium false false)" "medium still holds after widening"
   AUTO_MERGE_LEVELS="$default_levels"
@@ -358,7 +364,26 @@ process_pr() {
   local safe risk ui_check ui_unused env_fail blocking verdict_sha summary
   local sha_match extra
   local live_pr live_state live_draft live_mergeable live_sha failed_checks pending_checks
-  local lockfile_err audit_approved audit_reason audit_ran
+  local lockfile_err audit_approved audit_reason audit_ran merged_state pre_state
+
+  # Cheap pre-check before spending a review: a PR merged by hand, closed by
+  # Renovate, or force-pushed between listing and now needs no review.
+  if pre_state=$(gh pr view "$pr" --repo "$REPO" --json state,headRefOid \
+    -q '.state + ":" + (.headRefOid[0:7])' 2>/dev/null); then
+    case "$pre_state" in
+      "OPEN:${short_sha}") : ;;
+      OPEN:*)
+        record_outcome "$pr" "$sha" "skipped"
+        echo "Skipped PR #${pr}: head moved to ${pre_state#OPEN:} before the review started."
+        return 0
+        ;;
+      *)
+        record_outcome "$pr" "$sha" "skipped"
+        echo "Skipped PR #${pr}: state is ${pre_state%%:*}."
+        return 0
+        ;;
+    esac
+  fi
 
   echo "Reviewing PR #${pr} (${short_sha})..."
   git fetch origin main --quiet
@@ -527,9 +552,17 @@ process_pr() {
       if gh pr merge "$pr" --repo "$REPO" --squash --delete-branch --match-head-commit "$sha" ||
         gh pr merge "$pr" --repo "$REPO" --auto --squash --delete-branch --match-head-commit "$sha"; then
         clear_held "$pr"
-        record_outcome "$pr" "$sha" "merged"
-        git fetch origin main --quiet && git checkout --detach origin/main --quiet
-        notify_once "$pr" "$sha" "merged" "Auto-merged Renovate PR #${pr}" "$summary"
+        merged_state=$(gh pr view "$pr" --repo "$REPO" --json state -q '.state' 2>/dev/null || echo "UNKNOWN")
+        if [ "$merged_state" = "MERGED" ]; then
+          record_outcome "$pr" "$sha" "merged"
+          git fetch origin main --quiet && git checkout --detach origin/main --quiet
+          notify_once "$pr" "$sha" "merged" "Auto-merged Renovate PR #${pr}" "$summary"
+        else
+          # The immediate merge failed and --auto queued the merge instead.
+          record_outcome "$pr" "$sha" "error"
+          echo "Merge for PR #${pr} is queued (state=${merged_state}); re-checking next run." >&2
+          notify_once "$pr" "$sha" "merge-queued" "Merge queued for Renovate PR #${pr}" "GitHub reports state=${merged_state}; the next run re-checks."
+        fi
       else
         record_outcome "$pr" "$sha" "error"
         echo "WARNING: gh pr merge failed for PR #${pr}; retrying next run." >&2
