@@ -94,8 +94,12 @@ instructions: |
           `## PR #{{ pr_number }} Review — commit \`<SHORT_SHA>\` (\`review-pr\` / \`deepseek-v4.1-flash\`)`
         - Include a section: "**Local Rebase & Verification**: Rebased locally on `main`; automated build, test, lint, and docs checks [passed/failed]."
         - Include a section: "**Obsidian `Allan-Dev` Console Check**: Reloaded plugin in `Allan-Dev`; [zero console errors detected / list errors]."
+        - Include a `### Change classification` section whose three bullets match the verdict written in Step 10 exactly:
+          - `**Risk tier:** low` — exactly one of `low`, `low-deps`, `medium`, or `high`.
+          - `**Runtime dependencies touched:** no` — or `yes`, followed by the package names from `dependencies`.
+          - `**UI surface:** not affected` — or the affected view, plus whether the changed UI API is unused and the search that proves it.
         - If this is a security fix, include a section: "**Changelog Entry**: Provide the entry for the `### Security` section, including the CVE/GHSA ID."
-        - End with a `### Recommendation` section explicitly stating either **Safe to merge** or **Do not merge as-is** (with rationale).
+        - End with a `### Recommendation` section stating exactly one of **Safe to merge**, **Safe to merge after a manual UI smoke check**, or **Do not merge as-is**, with the rationale.
      b. Execute the following to post the comment and clean up:
         `gh pr comment {{ pr_number }} --body-file pr_summary.txt && rm pr_summary.txt`
 
@@ -108,8 +112,16 @@ instructions: |
       - `pr_number`: {{ pr_number }} (integer)
       - `head_sha`: The full 40-character `REVIEWED_SHA` recorded in Step 1 before local rebase (string)
       - `safe_to_merge`: `true` ONLY if local rebase succeeded, all commands in Step 6 passed, Obsidian `Allan-Dev` reloaded with zero errors in Step 7, and no unmitigated breaking changes or regressions were found; otherwise `false` (boolean)
-      - `risk_level`: `"low"` for patch/minor updates with clean checks; `"medium"` for major version bumps or broad dependency updates that passed all checks; `"high"` if any check failed, breaking changes affect used APIs, or Obsidian reported errors (string)
-      - `requires_manual_ui_check`: `true` if the upgraded package directly affects UI rendering, CSS, or Obsidian workspace views; otherwise `false` (boolean)
+      - `risk_level`: exactly one of `"low"`, `"low-deps"`, `"medium"`, `"high"`, chosen by the first rule that matches:
+        1. `"high"` — any Step 6 command failed, Step 7 reported plugin errors or could not run, a breaking change affects an API this repository calls, or `package-lock.json` lost `resolved`/`integrity` metadata.
+        2. `"medium"` — a major version bump, or a change to a package listed under `dependencies` that reaches code this repository executes (name the call site), or an upstream regression you had to reason around.
+        3. `"low-deps"` — patch/minor changes that include at least one package listed under `dependencies`, every check passed, and you proved by search that the changed APIs are not called from `src/`. A broad refresh (more than ten packages) that includes a runtime package is also `"low-deps"`.
+        4. `"low"` — every changed package is a `devDependencies` entry, a GitHub Action, or a transitive dependency that never ships in the bundle, patch/minor only, and every check passed. Breadth alone never makes a dev-only refresh `"medium"`.
+      Pick the tier that describes the change, not the outcome you want: the automation reports every held PR to the maintainer with a manual merge command, so an honest `"low-deps"` or `"medium"` is never lost, while claiming `"low"` for a runtime change is a false statement about the diff.
+      - `requires_manual_ui_check`: `true` if a changed package directly affects rendering, CSS, layout, or Obsidian workspace views (for example `sigma`, `cytoscape`, `d3`, or the `obsidian` API); otherwise `false` (boolean)
+      - `ui_surface_unused`: `true` ONLY when `requires_manual_ui_check` is `true` and you proved by `grep` that the specific changed API is never called from `src/`; quote that search in the PR comment. Otherwise `false` (boolean)
+      - `environment_failure`: `true` when a verification step could not complete for reasons outside the pull request (network or DNS loss, npm registry unreachable, `gh` API failure, Obsidian CLI unavailable). When `true`, `safe_to_merge` MUST be `false` and `blocking_reason` MUST name the failed step. Never use it for a failing test, lint error, or genuine code problem (boolean)
+      - `blocking_reason`: one sentence naming the single reason a merge is blocked, or `""` when `safe_to_merge` is `true` (string)
       - `security_advisory`: The CVE or GHSA ID if this PR addresses a vulnerability, otherwise `""` (string)
       - `summary`: A concise 1–2 sentence summary of the dependency change, test/Obsidian results, and recommendation (string)
 
@@ -117,10 +129,16 @@ instructions: |
       ```bash
       node -e '
         const v = JSON.parse(require("fs").readFileSync("/tmp/goose-verdict-{{ pr_number }}.json", "utf8"));
-        const req = ["pr_number", "head_sha", "safe_to_merge", "risk_level", "requires_manual_ui_check", "security_advisory", "summary"];
+        const req = ["pr_number", "head_sha", "safe_to_merge", "risk_level", "requires_manual_ui_check", "ui_surface_unused", "environment_failure", "blocking_reason", "security_advisory", "summary"];
         for (const k of req) if (!(k in v)) throw new Error("Missing key: " + k);
-        if (typeof v.pr_number !== "number" || typeof v.head_sha !== "string" || v.head_sha.length < 7 || typeof v.safe_to_merge !== "boolean" || typeof v.requires_manual_ui_check !== "boolean") throw new Error("Invalid type");
-        if (!["low", "medium", "high"].includes(v.risk_level)) throw new Error("Invalid risk_level");
+        if (typeof v.pr_number !== "number" || typeof v.head_sha !== "string" || v.head_sha.length < 7) throw new Error("Invalid type: pr_number or head_sha");
+        for (const k of ["safe_to_merge", "requires_manual_ui_check", "ui_surface_unused", "environment_failure"]) if (typeof v[k] !== "boolean") throw new Error("Invalid type: " + k);
+        if (typeof v.blocking_reason !== "string" || typeof v.summary !== "string" || typeof v.security_advisory !== "string") throw new Error("Invalid type: string field");
+        if (!["low", "low-deps", "medium", "high"].includes(v.risk_level)) throw new Error("Invalid risk_level");
+        if (v.environment_failure && v.safe_to_merge) throw new Error("environment_failure requires safe_to_merge=false");
+        if (v.safe_to_merge && v.blocking_reason !== "") throw new Error("blocking_reason must be empty when safe_to_merge is true");
+        if (!v.safe_to_merge && v.blocking_reason.trim() === "") throw new Error("blocking_reason is required when safe_to_merge is false");
+        if (v.ui_surface_unused && !v.requires_manual_ui_check) throw new Error("ui_surface_unused requires requires_manual_ui_check");
         console.log("VERDICT_OK");
       '
       ```

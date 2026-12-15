@@ -18,8 +18,9 @@
     "docs:dev": "vitepress dev",
     "docs:build": "vitepress build",
     "docs:preview": "vitepress preview",
-    "test": "vitest run",
+    "test": "vitest run && npm run test:automation",
     "test:ui": "vitest --ui",
+    "test:automation": "bash scripts/review-renovate-prs.sh --self-test && bash tests/automation/review-renovate-prs.test.sh && bash tests/automation/review-renovate-prs.pipeline.test.sh",
     "release:prep": "node scripts/release-prep.mjs",
     "publish-pr": "bash scripts/publish-pr.sh",
     "test:coverage": "vitest run --coverage"
