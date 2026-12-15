@@ -22,6 +22,8 @@ Security fixes should be added to a `### Security` section and include the CVE a
 
 ### Developer features
 
+-   Development tooling: drop the deprecated `@secretlint/secretlint-rule-preset-recommend` devDependency, which printed a deprecation warning on every `npm ci`. secretlint 14 resolves the same rule id from the 28 recommended rules bundled in `@secretlint/core`, so `.secretlintrc.json` and the `lint:secrets` gate are unchanged and still flag secrets.
+
 ## [9.10.1] - 2026-11-10
 
 ### User features
