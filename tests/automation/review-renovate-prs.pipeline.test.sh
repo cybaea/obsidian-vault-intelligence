@@ -31,7 +31,10 @@ done
 
 case "${1:-} ${2:-}" in
   "pr list")
-    cat "$state/prs"
+    case "$*" in
+      *"--author"*) cat "$state/prs" ;;
+      *) if [ -f "$state/open-prs" ]; then cat "$state/open-prs"; fi ;;
+    esac
     ;;
   "pr view")
     case "$fields" in
@@ -172,6 +175,7 @@ reset_stub() {
   rm -rf "$STUB_DIR"
   mkdir -p "$STUB_DIR"
   printf '%s:%s\n' "$pr" "$sha" > "$STUB_DIR/prs"
+  printf '%s\n' "$pr" > "$STUB_DIR/open-prs"
   printf '%s\n' "$verdict" > "$STUB_DIR/verdict.json"
   printf '%s\n' "$audit" > "$STUB_DIR/audit.json"
   if [ -z "$live" ]; then
@@ -315,6 +319,25 @@ NO_MERGE=1 AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run8.log" 2>&1
 check 0 "$?" "queued merge exits successfully"
 contains "$WORK/state8/reviewed.txt" "$PR:$SHA:error" "queued merge stays retryable"
 contains "$STUB_DIR/notifications" "Merge queued" "queued merge tells the desktop"
+
+# --- Scenario 9: state for closed pull requests is pruned --------------------
+reset_stub "$PR" "$SHA" \
+  "$LOW_DEPS_VERDICT" \
+  "$GOOD_AUDIT"
+export RENOVATE_STATE_DIR="$WORK/state9"
+mkdir -p "$RENOVATE_STATE_DIR"
+printf '990:deadbee:merged\n991:%s:held\n991:c5825a5\n' "$SHA" > "$RENOVATE_STATE_DIR/reviewed.txt"
+
+AUTO_MERGE_LEVELS="low" "$RUNNER" > "$WORK/run9.log" 2>&1
+check 0 "$?" "pruning exits successfully"
+if grep -q '^990:' "$RENOVATE_STATE_DIR/reviewed.txt"; then
+  check "pruned" "kept" "state for a closed pull request is pruned"
+else
+  check "pruned" "pruned" "state for a closed pull request is pruned"
+fi
+contains "$RENOVATE_STATE_DIR/reviewed.txt" "991:$SHA:held" "state for an open pull request is kept"
+contains "$RENOVATE_STATE_DIR/reviewed.txt" "991:c5825a5" "legacy two-field state is kept verbatim"
+contains "$RENOVATE_STATE_DIR/pruned" "$(date +%F)" "pruning runs at most once per day"
 
 if [ "$FAILURES" -ne 0 ]; then
   printf '%d pipeline test failure(s)\n' "$FAILURES" >&2

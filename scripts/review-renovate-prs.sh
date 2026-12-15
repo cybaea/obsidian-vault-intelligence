@@ -209,6 +209,51 @@ record_outcome() {
   printf '%s:%s:%s\n' "$1" "$2" "$3" >>"$STATE_FILE"
 }
 
+# Drop state entries for pull requests that are no longer open. Reviews are cheap,
+# so a lost entry costs one re-review; keeping closed pull requests for ever does
+# not scale, and an entry can never be correct for a closed PR.
+prune_state() {
+  local open_numbers line pr before after removed tmp
+  if ! open_numbers=$(gh pr list --repo "$REPO" --state open --limit 200 --json number -q '.[].number' 2>/dev/null); then
+    echo "WARNING: could not list open pull requests; leaving the review state untouched." >&2
+    return 1
+  fi
+  if [ ! -s "$STATE_FILE" ]; then
+    return 0
+  fi
+  before=$(wc -l <"$STATE_FILE")
+  tmp=$(mktemp "${STATE_FILE}.XXXXXX")
+  while IFS= read -r line; do
+    if [ -z "$line" ]; then
+      continue
+    fi
+    pr="${line%%:*}"
+    # Exact line match without a pipeline; keeps legacy two-field lines verbatim.
+    case $'\n'"$open_numbers"$'\n' in
+      *$'\n'"$pr"$'\n'*) printf '%s\n' "$line" ;;
+    esac
+  done <"$STATE_FILE" >"$tmp"
+  mv "$tmp" "$STATE_FILE"
+  after=$(wc -l <"$STATE_FILE")
+  removed=$((before - after))
+  if [ "$removed" -gt 0 ]; then
+    echo "Pruned ${removed} state line(s) for pull requests that are no longer open."
+  fi
+}
+
+# Pruning costs one API call, so run it at most once a day. The marker is only
+# written on success, so a failed listing is retried on the next run.
+prune_state_daily() {
+  local marker="$STATE_DIR/pruned" today
+  today=$(date +%F)
+  if [ -f "$marker" ] && [ "$(cat "$marker")" = "$today" ]; then
+    return 0
+  fi
+  if prune_state; then
+    printf '%s\n' "$today" >"$marker"
+  fi
+}
+
 notify_once() {
   local pr="$1"
   local sha="$2"
@@ -644,6 +689,7 @@ main() {
     return 1
   fi
   rm -f "$AUTH_ALERT_FILE"
+  prune_state_daily
 
   PRS=$(gh pr list --repo "$REPO" --author "app/renovate" --state open \
     --json number,headRefOid -q '.[] | "\(.number):\(.headRefOid)"')

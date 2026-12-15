@@ -57,8 +57,11 @@ A merge clears the label.
 
 - `reviewed.txt`: `pr:sha:outcome`, where the outcome is `merged`, `held`, `skipped`, or
   `error`. `error` is retried on the next run. Two-field `pr:sha` entries from older
-  versions are treated as settled.
+  versions are treated as settled. Once a day the script drops entries for pull requests
+  that are no longer open, so the file tracks the live queue rather than everything ever
+  reviewed; a dropped entry costs at most one re-review.
 - `notified.txt`: `pr:sha:kind`, so desktop notifications are sent once per outcome.
+- `pruned`: the date of the last state prune, so the extra listing call runs once a day.
 - `pr-*.log` and `audit-*.log`: goose transcripts, pruned after 60 days.
 
 `--retry-held` re-evaluates PRs recorded as `held`, which is useful after widening the

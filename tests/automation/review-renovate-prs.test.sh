@@ -55,6 +55,13 @@ case "${1:-} ${2:-}" in
     printf '%s\n' "$*" >> "$state/edits"
     exit 0
     ;;
+  "pr list")
+    if [ -f "$state/fail-list" ]; then
+      exit 1
+    fi
+    if [ -s "$state/open-prs" ]; then cat "$state/open-prs"; fi
+    exit 0
+    ;;
 esac
 exit 0
 STUB
@@ -218,6 +225,25 @@ done
 contains "$AUDIT_RECIPE" 'startswith("## PR #")' "audit selects the review comment explicitly"
 lacks "$AUDIT_RECIPE" '.comments[-1]' "audit does not audit the last comment blindly"
 contains "$AUDIT_RECIPE" 'low-deps' "audit knows the low-deps tier"
+
+# --- State pruning ----------------------------------------------------------
+STATE_FILE="$WORK/prune.txt"
+printf '990:deadbee:merged\n991:c5825a5\n991:abc1234:held\n' > "$STATE_FILE"
+printf '991\n' > "$STUB_DIR/open-prs"
+
+prune_state
+check "991:c5825a5
+991:abc1234:held" "$(cat "$STATE_FILE")" "pruning drops only the closed pull request"
+
+printf '991:c5825a5\n' > "$STATE_FILE"
+touch "$STUB_DIR/fail-list"
+if prune_state; then
+  check "fail" "ok" "pruning reports a failed listing"
+else
+  check "fail" "fail" "pruning reports a failed listing"
+fi
+check "991:c5825a5" "$(cat "$STATE_FILE")" "a failed listing leaves the state untouched"
+rm -f "$STUB_DIR/fail-list"
 
 if [ "$FAILURES" -ne 0 ]; then
   printf '%d test failure(s)\n' "$FAILURES" >&2
