@@ -54,7 +54,7 @@
     "graphology-types": "^0.24.8",
     "jiti": "^2.6.1",
     "markdownlint-cli2": "^0.24.0",
-    "mermaid": "^12.0.0",
+    "mermaid": "^13.0.0",
     "obsidian": "^1.12.2",
     "secretlint": "^14.0.0",
     "stylelint": "^18.0.0",
