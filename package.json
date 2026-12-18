@@ -53,7 +53,7 @@
     "globals": "^17.5.0",
     "graphology-types": "^0.24.8",
     "jiti": "^2.6.1",
-    "markdownlint-cli2": "^0.24.0",
+    "markdownlint-cli2": "^0.25.0",
     "mermaid": "^13.0.0",
     "obsidian": "^1.12.2",
     "secretlint": "^14.0.0",
