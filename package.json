@@ -87,7 +87,7 @@
     "global-agent": "^4.1.11",
     "esbuild": "0.28.2",
     "lodash-es": "4.18.1",
-    "minimatch": "^11.0.20",
+    "minimatch": "^11.0.21",
     "glob": "^15.0.9",
     "katex": "0.19.1",
     "smol-toml": "^1.9.1",
@@ -97,12 +97,12 @@
     "protobufjs": "$protobufjs",
     "uuid": "^14.0.3",
     "fetch-blob": "^4.0.0",
-    "ip-address": "10.7.7",
+    "ip-address": "10.7.8",
     "node-domexception": "file:./scripts/stubs/node-domexception",
     "markdown-it": "^15.2.0",
     "brace-expansion": "^5.1.6",
     "js-yaml": "^5.6.1",
     "moment": "^2.31.0",
-    "re2js": "2.11.0"
+    "re2js": "2.12.0"
   }
 }
