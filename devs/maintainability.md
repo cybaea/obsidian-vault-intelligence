@@ -79,6 +79,7 @@ Special care must be taken with hybrid dependencies like `@xenova/transformers`,
     1.  `package.json` matches the installed `node_modules`.
     2.  `src/constants.ts` (`WASM_VERSION` and `WASM_CDN_URL`) matches `package.json`.
     3.  The remote CDN assets are reachable and correctly versioned.
+*   **No orphaned overrides:** every `overrides` key must name a package that some dependency chain requests (`npm run test` enforces this via `tests/dependencies/package-overrides.test.ts`). Retire a pin when its parent un-pins, because an override with no installed target protects nothing while still reading as a security pin.
 *   **Update Flow:** To upgrade `@xenova/transformers`:
     1.  Simply run `npm run upgrade-transformers`. This script will:
         *   Fetch the latest version from NPM.

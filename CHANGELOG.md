@@ -18,11 +18,12 @@ Security fixes should be added to a `### Security` section and include the CVE a
 ### Security
 
 -   Resolve the minimatch advisories in development tooling (GHSA-cf2h-pxjq-68xw, quadratic compile time for long wildcard patterns, plus the medium GHSA-c859-jr93-m5j4 and GHSA-hqmv-qgp3-jx75; all patched upstream in 11.0.8) by raising the `overrides` entry to `^11.0.8`. The affected chains are dev-only (eslint, eslint-plugin-n, eslint-plugin-import), so nothing ships in the plugin bundle and there is no user-facing runtime exposure.
--   Close the low-severity `glob` advisory in development tooling (GHSA-qxr8-q827-836c / CVE-2026-118764: `ignore` patterns skipped the `braceExpandMax` cap, quadratic compile time for very large brace expansions; patched upstream in 14.0.6) by raising the `overrides` entry to `^14.0.6`. The pin is only hardening: no dependency chain installs `glob`, so nothing ships in the plugin bundle and there is no runtime exposure.
+-   Close the low-severity `glob` advisory in development tooling (GHSA-qxr8-q827-836c / CVE-2026-118764: `ignore` patterns skipped the `braceExpandMax` cap, quadratic compile time for very large brace expansions; patched upstream in 14.0.6) by raising the `overrides` entry to `^14.0.6`. The pin is only hardening: no dependency chain installs `glob`, so nothing ships in the plugin bundle and there is no runtime exposure. _The pin has since been retired as unused; see the dependency-hygiene entry under Developer features._
 
 ### Developer features
 
 -   Development tooling: drop the deprecated `@secretlint/secretlint-rule-preset-recommend` devDependency, which printed a deprecation warning on every `npm ci`. secretlint 14 resolves the same rule id from the 28 recommended rules bundled in `@secretlint/core`, so `.secretlintrc.json` and the `lint:secrets` gate are unchanged and still flag secrets.
+-   Dependency hygiene: retire three `overrides` entries whose target no longer appears in any dependency chain — `glob` (orphaned when `gaxios` dropped `rimraf`), `lodash-es` (orphaned when mermaid 13 dropped it), and `uuid` (orphaned when mermaid 12.3.0 dropped it) — and add `tests/dependencies/package-overrides.test.ts`, which fails when an `overrides` key names a package that nothing in `package-lock.json` requests, so a dead pin cannot accumulate Renovate bumps unnoticed. The allowlist ships empty; an allowlisted entry that becomes live again also fails the check.
 
 ## [9.10.1] - 2026-11-10
 
