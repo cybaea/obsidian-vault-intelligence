@@ -87,7 +87,7 @@
     "global-agent": "^4.1.11",
     "esbuild": "0.28.2",
     "minimatch": "^11.0.23",
-    "katex": "0.19.1",
+    "katex": "0.19.2",
     "smol-toml": "^1.9.1",
     "vite": "$vite",
     "@vitejs/plugin-vue": "^6.1.2",
