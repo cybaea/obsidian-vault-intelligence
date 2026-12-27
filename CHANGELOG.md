@@ -13,6 +13,12 @@ Security fixes should be added to a `### Security` section and include the CVE a
 
 ### User features
 
+### Developer features
+
+## [9.10.2] - 2026-12-27
+
+### User features
+
 -   Settings polish: the local model quantization description now capitalizes `GPU` (previously lowercase `gpu`), per the Obsidian sentence-case initialism guidelines enforced by `eslint-plugin-obsidianmd` 0.6.0; wording and behavior are otherwise unchanged.
 
 ### Security
