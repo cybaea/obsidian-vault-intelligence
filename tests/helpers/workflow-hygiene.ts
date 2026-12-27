@@ -197,6 +197,75 @@ export function declaresEnvKey(job: WorkflowJob, key: string): boolean {
     );
 }
 
+/**
+ * Artifact names a job uploads or downloads.
+ *
+ * Artifact handoffs are the one cross-job dependency that YAML does not express:
+ * `download-artifact` fails at run time when the producing job has not uploaded
+ * yet, so the `needs:` graph has to order the handoff explicitly. These accessors
+ * exist so a suite can assert that ordering instead of discovering the race in a
+ * release run.
+ */
+export function uploadedArtifacts(job: WorkflowJob): readonly string[] {
+    return stepInputs(job, 'actions/upload-artifact@', 'name');
+}
+
+export function downloadedArtifacts(job: WorkflowJob): readonly string[] {
+    return stepInputs(job, 'actions/download-artifact@', 'name');
+}
+
+/**
+ * Every job id the given job depends on, directly or transitively.
+ *
+ * A download only succeeds when the producer has finished, and a direct `needs`
+ * is not required for that: an intermediate job is enough to order the two.
+ */
+export function transitiveNeeds(jobs: readonly WorkflowJob[], id: string): ReadonlySet<string> {
+    const reached = new Set<string>();
+    const queue = [id];
+    while (queue.length > 0) {
+        const current = queue.pop();
+        if (current === undefined) continue;
+        const job = jobById(jobs, current);
+        if (job === undefined) continue;
+        for (const dependency of jobNeeds(job)) {
+            if (reached.has(dependency)) continue;
+            reached.add(dependency);
+            queue.push(dependency);
+        }
+    }
+    return reached;
+}
+
+/** Values of `input` in the `with:` block of each step using the given action. */
+function stepInputs(job: WorkflowJob, actionPrefix: string, input: string): readonly string[] {
+    const entries = scanned(job);
+    const values: string[] = [];
+    for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index];
+        if (entry === undefined || entry.key !== 'uses') continue;
+        if (!unquote(entry.value).startsWith(actionPrefix)) continue;
+        for (let cursor = index + 1; cursor < entries.length; cursor += 1) {
+            const next = entries[cursor];
+            if (next === undefined) break;
+            const raw = job.lines[next.lineIndex];
+            // A shallower sequence marker starts the next step; a shallower key
+            // leaves the step's mapping level. Either way this step is over.
+            if (raw !== undefined && next.indent <= entry.indent && raw.trim().startsWith('- ')) break;
+            if (next.indent < entry.indent) break;
+            if (next.key !== 'with') continue;
+            for (let child = cursor + 1; child < entries.length; child += 1) {
+                const candidate = entries[child];
+                if (candidate === undefined) break;
+                if (candidate.indent <= next.indent) break;
+                if (candidate.key === input) values.push(unquote(candidate.value));
+            }
+            break;
+        }
+    }
+    return values;
+}
+
 function scanned(job: WorkflowJob): readonly ScannedEntry[] {
     const entries: ScannedEntry[] = [];
     let index = 0;

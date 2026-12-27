@@ -106,9 +106,13 @@ describe('job graph', () => {
         expect(JOBS.map(job => job.id)).toEqual(['build', 'attest', 'guard', 'publish']);
     });
 
-    it('runs attest and guard after build, and publish after both', () => {
+    it('runs attest after build, and guard after both', () => {
         expect(jobNeeds(ATTEST)).toEqual(['build']);
-        expect(jobNeeds(GUARD)).toEqual(['build']);
+        // `guard` needs `attest`, not only `build`: it verifies all four assets,
+        // including the provenance bundle `attest` uploads, so a parallel guard would
+        // fail on a download that has not happened yet. The hygiene suite also asserts
+        // this handoff generically.
+        expect([...jobNeeds(GUARD)].sort()).toEqual(['attest', 'build']);
         expect([...jobNeeds(PUBLISH)].sort()).toEqual(['attest', 'guard']);
     });
 });

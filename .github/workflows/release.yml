@@ -108,6 +108,12 @@ jobs:
   # has no checkout, so the whole decision runs here, leaving the publishing job with
   # one unconditional command.
   #
+  # It also needs `attest`, not just `build`: the guard verifies that all four assets
+  # are present, and one of them is the provenance bundle that `attest` uploads. A
+  # guard running in parallel with `attest` fails on that download before the bundle
+  # exists — which is what happened on the first 9.10.3 run — so the handoff is
+  # ordered explicitly here rather than left to timing.
+  #
   # `contents: write` is deliberate and is not licence to mutate: GitHub returns draft
   # releases in the releases listing only to a token with push access, and seeing a
   # leftover draft is what turns a raw API error on the last step of a release into a
@@ -115,7 +121,7 @@ jobs:
   # contract suite asserts, and this job mints no attestation and runs no build.
   guard:
     name: Check publish preconditions
-    needs: build
+    needs: [build, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
