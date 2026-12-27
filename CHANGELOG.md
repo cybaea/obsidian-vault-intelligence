@@ -15,6 +15,12 @@ Security fixes should be added to a `### Security` section and include the CVE a
 
 ### Developer features
 
+## [9.10.3] - 2026-12-27
+
+### User features
+
+### Developer features
+
 -   Release pipeline: `release.yml` is now four jobs — `build` (`contents: read`), `attest` (`id-token: write`, `attestations: write`), `guard` (no signing; its repository scope exists only so it can see draft releases, and it issues no writes — a test asserts that), and `publish` (`contents: write` only) — so `npm ci` and the build scripts never run with a token that can mint attestations or write to the repository, and the job that decides whether to publish issues no writes, which the same test asserts. Provenance is generated before the release exists, and the bundle is published as `vault-intelligence.intoto.jsonl`, the name OpenSSF Scorecard's provenance probe matches and the file `gh attestation verify --bundle` expects. Publishing is a single `gh release create` that refuses to run when the tag already has a release, when the tag does not point at the built commit, or when `manifest.json` disagrees with the tag. Published releases are immutable from now on: their assets and git tag are locked, and GitHub issues a release attestation that `gh release verify` and `gh release verify-asset` can check. Two Vitest suites assert workflow pinning, the `GH_REPO` requirement for checkout-less `gh` steps, and the release workflow's permission contract, and a shell suite exercises the publish guard against a stubbed `gh`. Released file names and contents are unchanged, so nothing changes for users.
 
 ## [9.10.2] - 2026-12-27
