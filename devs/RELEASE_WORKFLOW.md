@@ -53,6 +53,7 @@ Once merged:
     -   Triggered by the new tag pushed by the PAT.
     -   Builds the plugin.
     -   Creates a draft GitHub Release with `main.js`, `manifest.json`, and `styles.css`.
+    -   Attaches the build provenance bundle to that release as `vault-intelligence.intoto.jsonl`, so the published assets carry their provenance as a release asset.
 
 ## Troubleshooting
 
