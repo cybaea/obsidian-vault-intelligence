@@ -50,12 +50,30 @@ jobs:
             main.js manifest.json styles.css
 
       - name: Generate build provenance
+        id: provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             main.js
             manifest.json
             styles.css
+
+      # OpenSSF Scorecard's "Signed-Releases" check only inspects release assets,
+      # and matches the ".intoto.jsonl" suffix, so a GitHub artifact attestation
+      # on its own scores zero. Attach the bundle while the release is still a
+      # draft, so the published assets always carry their provenance.
+      - name: Attach provenance to the release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE_PATH: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          if [ "$tag" = "$GITHUB_REF" ]; then
+            tag=$(node -p "require('./manifest.json').version")
+          fi
+
+          cp "$BUNDLE_PATH" vault-intelligence.intoto.jsonl
+          gh release upload "$tag" vault-intelligence.intoto.jsonl --clobber
 
       - name: Publish release
         env:
