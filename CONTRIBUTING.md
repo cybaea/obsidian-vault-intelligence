@@ -16,7 +16,7 @@ We follow an **Open Development** model. All development work is conducted itera
 
 ### Prerequisites
 
--   **Node.js**: v22.x or higher (Verified in `.github/workflows/release.yml`)
+-   **Node.js**: v26.x, matching CI (`.github/workflows/lint.yml`); the toolchain also runs on v22.12+, but CI does not test it
 -   **npm**: v10+
 
 ### Installation
