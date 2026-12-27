@@ -60,7 +60,12 @@ jobs:
       - name: Run Build
         run: npm run build --if-present
 
+      # Only attest on pushes to main. Pull requests from forks never receive an
+      # OIDC token, so actions/attest fails with "missing id-token permission"
+      # even though the job requests it. PR builds are throwaway artifacts; the
+      # provenance that matters is produced by release.yml on a tag.
       - name: Generate build attestation
+        if: github.event_name == 'push'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: 'main.js'
