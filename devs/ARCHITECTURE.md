@@ -423,8 +423,10 @@ classDiagram
     ToolRegistry --> GraphService : uses for graph tools
     ToolRegistry --> SearchOrchestrator : uses for search tool
     ToolRegistry --> McpClientManager : dynamically delegates tools
-    TR_VAULT_SEARCH[Tool: vault_search] -.-> SearchOrchestrator : calls
-    TR_READ_NOTE[Tool: read_note] -.-> FileTools : calls
+    class TR_VAULT_SEARCH["Tool: vault_search"]
+    class TR_READ_NOTE["Tool: read_note"]
+    TR_VAULT_SEARCH ..> SearchOrchestrator : calls
+    TR_READ_NOTE ..> FileTools : calls
     SearchOrchestrator --> GraphService : uses index
     GraphService --> WorkerLifecycleManager : delegates lifecycle
     GraphService --> EventDebouncer : buffers file events
