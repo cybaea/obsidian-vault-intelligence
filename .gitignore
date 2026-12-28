@@ -41,3 +41,6 @@ worker.js
 model-cache.json
 obsidian-vault-intelligence.code-workspace
 .goose/*.log
+
+# mermaid-lint --cache replay data. Never commit: a forged cache can suppress findings.
+.mermaidlintcache

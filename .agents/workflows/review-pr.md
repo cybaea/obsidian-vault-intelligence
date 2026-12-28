@@ -12,6 +12,23 @@ description: Carefully review, research, and verify a Renovate dependency pull r
    // turbo
    `if [ -n "$(git status --porcelain)" ]; then echo "❌ Error: You have uncommitted changes. Please stash or commit them before running this workflow."; exit 1; fi && gh pr checkout <PR_NUMBER> && git pull origin $(git branch --show-current)`
 
+1. Screen the diff for code this machine would run
+
+   > [!WARNING]
+   > `npm ci` runs the install scripts of every package in the PR's dependency tree, and `npm run lint` imports any JavaScript mermaid-lint config it finds. Both run on this machine, with your `gh` credentials and your vault open, so look before you install.
+
+   // turbo
+   `git diff --name-only $(git merge-base HEAD origin/main)...HEAD | grep -E '^\.mermaidlintrc(\.(js|cjs|mjs|json))?$|^mermaid-lint\.config\.(js|cjs|mjs)$|^package(-lock)?\.json$' || true`
+
+   Stop and report, rather than continuing, if the PR:
+
+   - adds or edits `.mermaidlintrc.js`, `.mermaidlintrc.cjs`, `.mermaidlintrc.mjs`, `mermaid-lint.config.js`, `.cjs` or `.mjs`;
+   - adds the extensionless `.mermaidlintrc`, which overrides the committed `.mermaidlintrc.json` silently (no error, exit 0);
+   - deletes or renames `.mermaidlintrc.json`, or adds a `mermaidLint` key to `package.json` — either one re-enables a JavaScript config on the next `npm run lint`;
+   - adds packages to `package-lock.json` that the `package.json` diff does not declare.
+
+   `tests/dependencies/mermaid-lint-config.test.ts` asserts the first three for the checked-out tree, but it runs with the test suite, after `npm ci` has already executed install scripts. This screen comes first.
+
 1. Rebase on main (Local verification only)
 
    > [!WARNING]
