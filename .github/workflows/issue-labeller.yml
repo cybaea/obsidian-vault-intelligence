@@ -10,6 +10,7 @@ permissions:
 jobs:
   label-issues:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: github/issue-labeler@ccca1e16fcb66762200e616fc29b57b940c1cb67 # v3.5
         with:

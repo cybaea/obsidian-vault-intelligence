@@ -19,6 +19,9 @@ Security fixes should be added to a `### Security` section and include the CVE a
 
 ### Developer features
 
+-   Continuous integration, lint gate: `npm run lint` now runs `eslint . --max-warnings 0` through a `lint:js` script, and the workflow calls `npm run lint` rather than `npm run lint -- --max-warnings 0`. npm appends extra arguments to the last command of a chained script, so the old flag only ever reached `markdownlint-cli2`, which treated it as a glob that matched nothing; ESLint never failed on a warning, and neither did mermaid-lint. Local and CI now enforce the same rule.
+-   Continuous integration, timeouts: every job in every workflow declares `timeout-minutes` — `lint` and `build` at 15, `test` at 30, `docs` at 15, `scorecard` at 15, and the cron jobs at 5 — replacing GitHub's 360-minute default. `tests/workflows/workflow-hygiene.test.ts` fails when a job omits one, so a new workflow cannot arrive unbounded. Measured job durations are 4 to 37 seconds, which leaves only a genuinely hung step able to trip the bound. Nothing changes for users.
+
 ## [9.10.3] - 2026-12-27
 
 ### User features

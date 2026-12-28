@@ -12,6 +12,7 @@ permissions: read-all
 jobs:
   tag:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write # Needed to check contents
     steps:

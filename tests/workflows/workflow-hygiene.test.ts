@@ -11,6 +11,7 @@ import {
     jobNeeds,
     jobOutputs,
     jobPermissions,
+    jobTimeoutMinutes,
     runScripts,
     splitJobs,
     transitiveNeeds,
@@ -171,6 +172,24 @@ describe('template injection', () => {
     }
 });
 
+/**
+ * GitHub's default when a job declares no timeout is 360 minutes, so a missing
+ * value is not a style question: it is a runner that can be held for six hours by
+ * a hung install. `codeql` and `release` already bound their jobs; this rule keeps
+ * the rest bounded, and a new workflow cannot arrive unbounded by accident.
+ */
+describe('job timeouts', () => {
+    for (const workflow of WORKFLOWS) {
+        it(`${workflow.name} bounds every job`, () => {
+            const unbounded = workflow.jobs
+                .filter(job => jobTimeoutMinutes(job) === undefined)
+                .map(job => job.id);
+
+            expect(unbounded).toEqual([]);
+        });
+    }
+});
+
 const FIXTURE = `name: Fixture
 on:
   push:
@@ -282,6 +301,40 @@ describe('jobConcurrencyGroup', () => {
 
     it('reports a job without concurrency', () => {
         expect(FIRST === undefined ? 'missing' : jobConcurrencyGroup(FIRST)).toBeUndefined();
+    });
+});
+
+describe('jobTimeoutMinutes', () => {
+    it('reads the job-level value', () => {
+        const bounded =
+            'jobs:\n  lint:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    steps:\n      - run: echo hi\n';
+        const job = jobById(splitJobs(bounded), 'lint');
+
+        expect(job === undefined ? undefined : jobTimeoutMinutes(job)).toBe(15);
+    });
+
+    it('ignores a step-level value', () => {
+        const stepLevel =
+            'jobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n        timeout-minutes: 99\n';
+        const job = jobById(splitJobs(stepLevel), 'lint');
+
+        expect(job === undefined ? undefined : jobTimeoutMinutes(job)).toBeUndefined();
+    });
+
+    it('ignores a key-shaped line inside a run block', () => {
+        const inScript =
+            'jobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          timeout-minutes: 7\n';
+        const job = jobById(splitJobs(inScript), 'lint');
+
+        expect(job === undefined ? undefined : jobTimeoutMinutes(job)).toBeUndefined();
+    });
+
+    it('reports a non-numeric value as absent', () => {
+        const nonNumeric =
+            'jobs:\n  lint:\n    runs-on: ubuntu-latest\n    timeout-minutes: soon\n    steps: []\n';
+        const job = jobById(splitJobs(nonNumeric), 'lint');
+
+        expect(job === undefined ? undefined : jobTimeoutMinutes(job)).toBeUndefined();
     });
 });
 
