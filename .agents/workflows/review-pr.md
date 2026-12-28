@@ -15,19 +15,23 @@ description: Carefully review, research, and verify a Renovate dependency pull r
 1. Screen the diff for code this machine would run
 
    > [!WARNING]
-   > `npm ci` runs the install scripts of every package in the PR's dependency tree, and `npm run lint` imports any JavaScript mermaid-lint config it finds. Both run on this machine, with your `gh` credentials and your vault open, so look before you install.
+   > `npm ci` runs the install scripts of every package in the PR's dependency tree, and `npm run lint` imports any config file it discovers: ESLint resolves the nearest `eslint.config.*` per file tree, and mermaid-lint, markdownlint, stylelint and secretlint each accept a config that can name a module to load. All of it runs on this machine, with your `gh` credentials and your vault open, so look before you install.
 
    // turbo
-   `git diff --name-only $(git merge-base HEAD origin/main)...HEAD | grep -E '^\.mermaidlintrc(\.(js|cjs|mjs|json))?$|^mermaid-lint\.config\.(js|cjs|mjs)$|^package(-lock)?\.json$' || true`
+   `git diff --name-only $(git merge-base HEAD origin/main)...HEAD | grep -E '^\.mermaidlintrc(\.(js|cjs|mjs|json))?$|^mermaid-lint\.config\.(js|cjs|mjs)$|^package(-lock)?\.json$|eslint\.config\.|\.markdownlint|stylelintrc|stylelint\.config\.|\.mermaidlintrc|mermaid-lint\.config\.|\.secretlintrc|^\.npmrc$|^\.gate-config\.json$|^scripts/|^tests/dependencies/|^\.github/workflows/|vitest\.config\.|esbuild\.config\.|^\.vitepress/|package(-lock)?\.json' || true`
 
-   Stop and report, rather than continuing, if the PR:
+   The family tokens are unanchored on purpose: a root-anchored pattern misses `devs/.markdownlint.cjs` and `.config/stylelintrc.mjs`, which the gate still imports. Stop and report, rather than continuing, if the PR:
 
-   - adds or edits `.mermaidlintrc.js`, `.mermaidlintrc.cjs`, `.mermaidlintrc.mjs`, `mermaid-lint.config.js`, `.cjs` or `.mjs`;
+   - adds or edits a JavaScript config for any tool the gate runs: `eslint.config.js`, `.cjs`, `.mjs`, `.ts`, `.mts` or `.cts`; `.markdownlint.cjs` or `.mjs`; `.markdownlint-cli2.cjs` or `.mjs`; `.stylelintrc.js`, `.cjs`, `.mjs` or `.ts`; `.config/stylelintrc.js`, `.cjs`, `.mjs` or `.ts`; `stylelint.config.js`, `.cjs`, `.mjs` or `.ts`; `.mermaidlintrc.js`, `.cjs` or `.mjs`; `mermaid-lint.config.js`, `.cjs` or `.mjs`;
+   - adds a data config that still loads code: a nested `.markdownlint-cli2.jsonc` with `customRules`, a nested `.stylelintrc.json` with `extends`, or `outputFormatters` in the root `.markdownlint-cli2.jsonc`;
    - adds the extensionless `.mermaidlintrc`, which overrides the committed `.mermaidlintrc.json` silently (no error, exit 0);
-   - deletes or renames `.mermaidlintrc.json`, or adds a `mermaidLint` key to `package.json` — either one re-enables a JavaScript config on the next `npm run lint`;
+   - deletes or renames `.mermaidlintrc.json`, or adds a `mermaidLint`, `stylelint` or `secretlint` key to any `package.json` — the committed files shadow the JavaScript forms, the stylelint field outranks `.stylelintrc.json`, and a field rides around a rule that only looks at paths;
+   - changes `.gate-config.json`, or a value inside one of the four frozen data configs (`.markdownlint-cli2.jsonc`, `.stylelintrc.json`, `.secretlintrc.json`, `.mermaidlintrc.json`), which is how the guard is intentionally updated;
+   - changes `.npmrc`: `registry=` there redirects what `npm ci` fetches, and the file carries only `legacy-peer-deps` and `onnxruntime-node-install`;
+   - changes a `resolved` host, a `link` entry or a `hasInstallScript` flag in the `package-lock.json` diff;
    - adds packages to `package-lock.json` that the `package.json` diff does not declare.
 
-   `tests/dependencies/mermaid-lint-config.test.ts` asserts the first three for the checked-out tree, but it runs with the test suite, after `npm ci` has already executed install scripts. This screen comes first.
+   `tests/dependencies/gate-config.test.ts` asserts the tree state and freezes the committed configs, but it runs with the test suite, after `npm ci` has already executed install scripts. This screen comes first.
 
 1. Rebase on main (Local verification only)
 
