@@ -1,0 +1,36 @@
+{
+    "families": [
+        "eslint.config.",
+        ".markdownlint",
+        "stylelintrc",
+        "stylelint.config.",
+        ".mermaidlintrc",
+        "mermaid-lint.config.",
+        ".secretlintrc"
+    ],
+    "allowed": [
+        "eslint.config.mts",
+        ".markdownlint-cli2.jsonc",
+        ".stylelintrc.json",
+        ".secretlintrc.json",
+        ".mermaidlintrc.json"
+    ],
+    "packageProps": [
+        "stylelint",
+        "secretlint",
+        "mermaidLint"
+    ],
+    "screen": [
+        ".gate-config.json",
+        ".npmrc",
+        ".github/workflows/lint.yml",
+        ".vitepress/config.mts",
+        "esbuild.config.mjs",
+        "package.json",
+        "package-lock.json",
+        "scripts/lint-security.mjs",
+        "scripts/stubs/node-domexception/package.json",
+        "tests/dependencies/gate-config.test.ts",
+        "vitest.config.mts"
+    ]
+}
