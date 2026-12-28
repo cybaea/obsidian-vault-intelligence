@@ -7,7 +7,7 @@ Understanding how Vault Intelligence finds, ranks, and synthesizes information f
 The Researcher uses a three-stage pipeline to ensure it finds relevant information even if you use different terminology than your notes.
 
 ```mermaid
-graph TD
+flowchart TD
     UserQuery([User Query]) --> Stage1
     
     subgraph Stage1 [1. Candidate Retrieval]

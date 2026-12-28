@@ -1,3 +1,4 @@
 {
-  "mermaid": "bundled"
+  "mermaid": "bundled",
+  "strict": true
 }
