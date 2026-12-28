@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
     actionRefs,
     declaresEnvKey,
+    downloadedArtifacts,
     jobById,
     jobConcurrencyGroup,
     jobNeeds,
@@ -12,6 +13,8 @@ import {
     jobPermissions,
     runScripts,
     splitJobs,
+    transitiveNeeds,
+    uploadedArtifacts,
     usesLines,
 } from '../helpers/workflow-hygiene';
 
@@ -118,6 +121,34 @@ describe('checkout-less gh steps', () => {
                 if (declaresEnvKey(job, 'GH_REPO')) continue;
                 if (scripts.every(script => GH_REPO_FLAG.test(script))) continue;
                 offenders.push(job.id);
+            }
+
+            expect(offenders).toEqual([]);
+        });
+    }
+});
+
+describe('artifact handoffs', () => {
+    for (const workflow of WORKFLOWS) {
+        it(`${workflow.name} only downloads artifacts from jobs it depends on`, () => {
+            // YAML has no cross-job dependency for artifacts, so download-artifact
+            // fails at run time when the producer has not uploaded yet. That is how
+            // the first 9.10.3 run died: `guard` downloaded `provenance-bundle` while
+            // running in parallel with the `attest` job that uploads it.
+            const producers = new Map<string, string>();
+            for (const job of workflow.jobs) {
+                for (const name of uploadedArtifacts(job)) producers.set(name, job.id);
+            }
+            const offenders: string[] = [];
+            for (const job of workflow.jobs) {
+                const dependencies = transitiveNeeds(workflow.jobs, job.id);
+                for (const name of downloadedArtifacts(job)) {
+                    const producer = producers.get(name);
+                    // An artifact produced outside this workflow cannot be ordered here.
+                    if (producer === undefined) continue;
+                    if (dependencies.has(producer)) continue;
+                    offenders.push(`${job.id} downloads '${name}' from '${producer}' without needing it`);
+                }
             }
 
             expect(offenders).toEqual([]);

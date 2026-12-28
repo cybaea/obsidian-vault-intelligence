@@ -65,7 +65,7 @@ Once merged:
 | `guard` | `contents: write` | Checks out `scripts/` only, runs `scripts/publish-guard.sh`, and publishes the resolved tag as the `tag` output | Publish, mint an attestation, or change any release |
 | `publish` | `contents: write` | Downloads both artifacts, re-asserts that the four files are present, and publishes with one `gh release create` | Branch, retry, or mint an attestation |
 
-`attest` and `guard` run in parallel once `build` finishes; `publish` waits for both. If the attestation fails, no release object is ever created.
+`attest` runs once `build` finishes, `guard` waits for `attest`, and `publish` waits for `guard`. The guard waits rather than running in parallel because it verifies that all four assets are present, and the provenance bundle is one of them. If the attestation fails, no release object is ever created.
 
 The `guard` job's write scope is for visibility, not for action. GitHub returns draft releases in the releases listing only to a token with push access, and a leftover draft from a failed upload is the case the guard detects and hands a recovery command for. The script issues `GET` requests only, which `tests/workflows/release-workflow-contract.test.ts` asserts, so the scope cannot quietly turn into a capability: the guard mints no attestation and runs no build tooling.
 
