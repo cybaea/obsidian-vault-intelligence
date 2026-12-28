@@ -39,7 +39,9 @@ import { isRecord } from '../helpers/package-overrides';
  * Upgrading mermaid-lint is expected to be silent here. Any failing assertion names
  * the installed version, so the response is to read the release notes and update the
  * expectation deliberately — never to loosen the assertion. Both suites skip, naming
- * the missing path, when `npm ci` has not run.
+ * the missing path, when `npm ci` has not run; but an installed package whose list cannot
+ * be read fails, naming the file and version, because that is the drift the canary exists
+ * to catch and a skip would be a silent pass.
  */
 
 const ROOT = path.join(import.meta.dirname, '..', '..');
@@ -119,6 +121,17 @@ interface ShippedSearch {
     /** File the list was read from, relative to the repository root. */
     readonly source: string;
 }
+
+/**
+ * What reading the shipped list found. `absent` means `npm ci` has not run, so the
+ * canary skips. `unreadable` means the package is installed but its list could not be
+ * read — a moved literal, a changed dist layout, an unparseable manifest — which is
+ * the drift the canary exists to catch, so it fails rather than skips.
+ */
+type ShippedSearchResult =
+    | { readonly kind: 'absent' }
+    | { readonly kind: 'found'; readonly search: ShippedSearch }
+    | { readonly kind: 'unreadable'; readonly reason: string };
 
 type Fixtures = readonly (readonly [string, string])[];
 
@@ -240,40 +253,80 @@ function describeRun(label: string, result: CaseResult): string {
  * source. Neither is exported from `@mermaid-lint/core`, so the literal is the only
  * route; if it moves, the failure names the file that was searched.
  */
-function readShippedSearch(): ShippedSearch | undefined {
+function readShippedSearch(): ShippedSearchResult {
     const packageDir = path.join(ROOT, 'node_modules', ...CORE_PACKAGE.split('/'));
-    const candidates = [
-        path.join(packageDir, 'dist', 'src', 'config.js'),
-        path.join(packageDir, 'src', 'config.ts'),
-    ];
-    const source = candidates.find(candidate => existsSync(candidate));
-    if (source === undefined) return undefined;
+    const manifestPath = path.join(packageDir, 'package.json');
+    if (!existsSync(manifestPath)) return { kind: 'absent' };
+
+    const version = readPackageVersion(manifestPath);
+    const distPath = path.join(packageDir, 'dist', 'src', 'config.js');
+    const srcPath = path.join(packageDir, 'src', 'config.ts');
+    const source = existsSync(distPath) ? distPath : existsSync(srcPath) ? srcPath : undefined;
+    if (source === undefined) {
+        return {
+            kind: 'unreadable',
+            reason: `${CORE_PACKAGE} ${version} ships neither ${path.relative(ROOT, distPath)} nor ${path.relative(ROOT, srcPath)}`,
+        };
+    }
 
     const text = readFileSync(source, 'utf8');
     const places = /searchPlaces:\s*\[([^\]]*)\]/.exec(text);
     const prop = /packageProp:\s*'([^']+)'/.exec(text);
     const list = places?.[1];
     const packageProp = prop?.[1];
-    if (list === undefined || packageProp === undefined) return undefined;
+    if (list === undefined || packageProp === undefined) {
+        return {
+            kind: 'unreadable',
+            reason: `${path.relative(ROOT, source)} (${CORE_PACKAGE} ${version}) carries no searchPlaces and packageProp literal`,
+        };
+    }
 
     return {
-        packageProp,
-        searchPlaces: list
-            .split(',')
-            .map(entry => entry.trim().replace(/^['"]|['"]$/g, ''))
-            .filter(entry => entry.length > 0),
-        source: path.relative(ROOT, source),
+        kind: 'found',
+        search: {
+            packageProp,
+            searchPlaces: list
+                .split(',')
+                .map(entry => entry.trim().replace(/^['"]|['"]$/g, ''))
+                .filter(entry => entry.length > 0),
+            source: path.relative(ROOT, source),
+        },
     };
 }
 
-function requireShipped(): ShippedSearch {
-    const shipped = readShippedSearch();
-    if (shipped === undefined) {
-        throw new Error(
-            `no searchPlaces array in node_modules/${CORE_PACKAGE}/dist/src/config.js or src/config.ts`,
-        );
+/** Version the installed package declares, or `unknown` when its manifest is unusable. */
+function readPackageVersion(manifestPath: string): string {
+    try {
+        const manifest: unknown = JSON.parse(readFileSync(manifestPath, 'utf8'));
+        return isRecord(manifest) && typeof manifest.version === 'string'
+            ? manifest.version
+            : 'unknown';
+    } catch {
+        return 'unknown';
     }
-    return shipped;
+}
+
+function requireShipped(): ShippedSearch {
+    switch (SHIPPED.kind) {
+        case 'found':
+            return SHIPPED.search;
+        case 'unreadable':
+            throw new Error(SHIPPED.reason);
+        default:
+            throw new Error(`node_modules/${CORE_PACKAGE} is not installed; run npm ci`);
+    }
+}
+
+/** Suite title: the file it read, or why it is skipping or failing. */
+function searchTitle(shipped: ShippedSearchResult): string {
+    switch (shipped.kind) {
+        case 'found':
+            return `the installed search order, read from ${shipped.search.source}`;
+        case 'unreadable':
+            return `the installed search order (unreadable: ${shipped.reason})`;
+        default:
+            return `the installed search order (skipped: node_modules/${CORE_PACKAGE}/package.json is absent)`;
+    }
 }
 
 /** The grep the review workflow uses to decide which files it must look at. */
@@ -294,9 +347,7 @@ const BEHAVIOUR_TITLE = CLI === undefined
     ? `mermaid-lint behaviour (skipped: node_modules/${CLI_PACKAGE}/package.json is absent or has no bin entry)`
     : `mermaid-lint ${CLI.version} resolves the committed config ahead of a JavaScript one`;
 
-const SEARCH_TITLE = SHIPPED === undefined
-    ? `the installed search order (skipped: no searchPlaces in node_modules/${CORE_PACKAGE})`
-    : `the installed search order, read from ${SHIPPED.source}`;
+const SEARCH_TITLE = searchTitle(SHIPPED);
 
 describe.skipIf(CLI === undefined)(BEHAVIOUR_TITLE, () => {
     it('accepts the committed config on a diagram with no findings', () => {
@@ -337,7 +388,7 @@ describe.skipIf(CLI === undefined)(BEHAVIOUR_TITLE, () => {
     }, 20_000);
 });
 
-describe.skipIf(SHIPPED === undefined)(SEARCH_TITLE, () => {
+describe.skipIf(SHIPPED.kind === 'absent')(SEARCH_TITLE, () => {
     it('is exactly the list the shadow depends on, in order', () => {
         const shipped = requireShipped();
 
