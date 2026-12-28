@@ -152,6 +152,21 @@ export function jobConcurrencyGroup(job: WorkflowJob): string | undefined {
     return childEntries(job, entry).find(child => child.key === 'group')?.value;
 }
 
+/**
+ * The job's `timeout-minutes`, or undefined when it declares none.
+ *
+ * GitHub's default is 360 minutes, so an absent value is the difference between
+ * a bounded job and one that can hold a runner for six hours. Only the job-level
+ * key counts: a step-level `timeout-minutes` and any key-shaped line inside a
+ * `run:` block are excluded by `jobEntry`'s indentation and block-scalar rules.
+ */
+export function jobTimeoutMinutes(job: WorkflowJob): number | undefined {
+    const entry = jobEntry(job, 'timeout-minutes');
+    if (entry === undefined) return undefined;
+    const minutes = Number(unquote(entry.value));
+    return Number.isFinite(minutes) ? minutes : undefined;
+}
+
 /** Every `uses:` value in the job's steps, unquoted. */
 export function actionRefs(job: WorkflowJob): readonly string[] {
     return scanned(job)
