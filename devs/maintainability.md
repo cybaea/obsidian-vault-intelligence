@@ -80,6 +80,7 @@ Special care must be taken with hybrid dependencies like `@xenova/transformers`,
     2.  `src/constants.ts` (`WASM_VERSION` and `WASM_CDN_URL`) matches `package.json`.
     3.  The remote CDN assets are reachable and correctly versioned.
 *   **No orphaned overrides:** every `overrides` key must name a package that some dependency chain requests (`npm run test` enforces this via `tests/dependencies/package-overrides.test.ts`). Retire a pin when its parent un-pins, because an override with no installed target protects nothing while still reading as a security pin.
+*   **Known peer drift, docs toolchain:** `vitepress-plugin-mermaid` 2.0.17, unchanged since September 2024, declares `mermaid: "10 || 11"` while the root and the lint engine both use 13.0.0, so `npm ls mermaid` exits 1 with `ELSPROBLEMS`. It is dev-only and the two calls the plugin makes still exist in 13, so leave it loud: a mermaid override would assert untested compatibility and hide the release that fixes it. Clear it by taking the grouped Renovate bump once a plugin release admits 13; `npm ls mermaid` exiting 0 is the test.
 *   **Update Flow:** To upgrade `@xenova/transformers`:
     1.  Simply run `npm run upgrade-transformers`. This script will:
         *   Fetch the latest version from NPM.
