@@ -18,7 +18,7 @@ The Shadow Graph is a dual-engine indexing system designed to combine the streng
 To prevent UI jank, all graph and vector operations happen in a **Web Worker**.
 
 ```mermaid
-graph LR
+flowchart LR
     subgraph MainThread [Main Thread]
         GS[GraphService]
         SO[SearchOrchestrator]
@@ -77,13 +77,12 @@ A key innovation in Vault Intelligence is the **Topic Sibling** traversal. This 
 4.  **Hub Penalty**: To avoid noise from massive hubs (e.g. Daily Notes), scores are penalized using a logarithmic decay function based on the topic's degree.
 
 ```mermaid
-graph BT
+flowchart BT
     A[Note A] --> T[Topic / MOC]
     B[Note B] --> T
     C[Note C] --> T
     
     subgraph Expansion
-        A -.-> T
         T -.-> B
         T -.-> C
     end

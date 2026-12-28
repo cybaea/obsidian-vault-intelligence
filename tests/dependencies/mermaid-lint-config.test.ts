@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -29,6 +29,18 @@ const ROOT = path.join(import.meta.dirname, '..', '..');
 
 function readJson(relativePath: string): unknown {
     return JSON.parse(readFileSync(path.join(ROOT, relativePath), 'utf8'));
+}
+
+/**
+ * The same read for a file whose absence is one of the violations under test.
+ * Reading it unconditionally would fail the suite at collection time with ENOENT,
+ * which names neither the file's role nor the violation it stands for.
+ */
+function readJsonIfPresent(relativePath: string): unknown {
+    const absolutePath = path.join(ROOT, relativePath);
+    return existsSync(absolutePath)
+        ? JSON.parse(readFileSync(absolutePath, 'utf8'))
+        : undefined;
 }
 
 const CONFORMING: MermaidLintRepositoryState = {
@@ -165,7 +177,7 @@ describe('resolvedDependencyVersion', () => {
 describe('repository mermaid-lint configuration', () => {
     const lockfile = readJson('package-lock.json');
     const state: MermaidLintRepositoryState = {
-        config: readJson('.mermaidlintrc.json'),
+        config: readJsonIfPresent('.mermaidlintrc.json'),
         lockfileVersion: resolvedDependencyVersion(
             lockfile,
             '@mermaid-lint/cli',
