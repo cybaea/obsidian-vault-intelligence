@@ -40,6 +40,19 @@ The Research Chat header includes powerful tools for managing your session on th
 
     ![Close-up of the Research Chat header showing the model dropdown and the Write toggle](/images/screenshots/chat-controls.png)
 
+## When a Turn Fails
+
+The **Stop** button in the chat header ends the current turn and keeps whatever answer has already appeared. Every provider stops its request when you press it; with Gemini it also cuts short the automatic retries that follow a dropped connection, so you need not wait them out.
+
+A failed turn shows the error in the chat, with a notice in the corner. The text carries the provider's own status and message, and usually says what to do:
+
+- **"Check your API key"**: the provider rejected the request or the key. Correct the key on the connection page and ask again.
+- **"Rate limited"**: you have hit a quota. Wait and resend, or lower the **Context window budget**; see [429 Too Many Requests](../reference/troubleshooting.md#429-too-many-requests).
+- **A connection error, such as `Failed to fetch`**: the request never reached the provider. Resend the question once the network is back.
+
+> [!TIP]
+> Gemini makes up to four attempts before reporting a dropped connection, so a short outage may clear on its own. If the error repeats, the [troubleshooting guide](../reference/troubleshooting.md#failed-to-fetch-or-a-connection-error-before-the-answer-starts) has the checks to run.
+
 ## Effective Querying
 
 The Researcher uses a hybrid search (Keywords + Meaning + Connections).
