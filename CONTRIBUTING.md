@@ -69,6 +69,17 @@ npm run lint
 
 _Fixes can often be applied automatically with `--fix`._
 
+#### Refused lint configuration
+
+`npm run lint` runs a security scan first, then ESLint with `--max-warnings 0`, stylelint, secretlint, mermaid-lint and markdownlint. The scan reads `.gate-config.json`, the inventory of config files those tools may load:
+
+-   **The five allowed files**: `eslint.config.mts`, `.markdownlint-cli2.jsonc`, `.stylelintrc.json`, `.secretlintrc.json` and `.mermaidlintrc.json`. Any other name in those families fails the scan, as does the `.config/stylelintrc.*` spelling, an extensionless `.mermaidlintrc`, and a `stylelint`, `secretlint` or `mermaidLint` key in any `package.json` at any depth.
+-   **Why**: every one of those tools discovers its config by walking the tree, and a config can name code to load — ESLint imports the nearest `eslint.config.*` per file tree before any rule runs. A pull request could otherwise run code on the machine that lints it without touching a file a reviewer reads. For the same reason `@mermaid-lint/cli` is pinned to an exact version, and `.mermaidlintcache` is gitignored: a committed cache can replay stored findings and silence the linter.
+-   **Frozen data configs**: `tests/dependencies/gate-config.test.ts` compares the four data configs against their committed content whole, because a per-key pin cannot see a `"default": false` inside `config` that silences every rule the file does not name.
+-   **Install side**: `tests/dependencies/lockfile-integrity.test.ts` allows exactly three packages to run an install script, each with a written reason; requires every tarball to come from `registry.npmjs.org` with an integrity hash; and allows `.npmrc` only its two reviewed settings.
+-   **Mermaid diagrams**: `.mermaidlintrc.json` sets `"strict": true`, so a diagram that parses but misleads fails the lint, and `--quiet` hides only per-file progress. `tests/dependencies/mermaid-lint-behavior.test.ts` runs the installed CLI in throwaway directories to prove that a JavaScript config added behind the JSON never executes, and fails on any change to the shipped `searchPlaces` list.
+-   **Changing the gate**: land the file or the dependency, `.gate-config.json` and the matching test in one pull request, so the reviewer sees why. Warnings from the pattern scan stay advisory and are only counted; error-severity findings fail the run.
+
 ### Testing
 
 We use **Vitest** for unit and UI testing.
