@@ -13,7 +13,7 @@ Security fixes should be added to a `### Security` section and include the CVE a
 
 ### User features
 
--   Researcher: a dropped connection before the first token no longer ends the turn. The stream request now makes up to four attempts to open the connection (about seven to fourteen seconds in total) before reporting anything, and **Stop** cancels the pending HTTP request instead of leaving it running in the background. Failures now keep the provider's own status and message, so an exhausted quota reads as Google's explanation with a "Rate limited" pointer to the troubleshooting guide rather than a bare `Failed to fetch`, and an invalid key is identified as such instead of being described as a network fault. Rate limits are deliberately not retried, because the SDK ignores `Retry-After` and a blind retry would fail again after a few seconds. A connection that drops after the answer has started is still fatal: Gemini can only resume from a checkpoint the server issued, so ordinary answers cannot be replayed without risking duplicated text. See `docs/reference/troubleshooting.md` for the new entry.
+-   Researcher, Gemini: a connection that drops before the first token no longer ends the turn. The request makes up to four attempts over about seven to fourteen seconds before reporting anything, **Stop** cancels the pending request, and a failure reports Google's own status and message, so an invalid key or an exhausted quota reads as such rather than as a bare `Failed to fetch`. Rate limits are not retried. A connection that drops after the answer has started is still fatal. The Ollama and OpenAI-compatible streams already cancel on **Stop**, but a dropped connection there still ends the turn at once.
 
 ### Security
 
