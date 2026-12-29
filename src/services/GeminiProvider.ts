@@ -1,4 +1,4 @@
-import { Content, EmbedContentConfig, FunctionDeclaration, GenerateContentParameters, GenerateContentResponse, GoogleGenAI, Part } from "@google/genai";
+import { ApiError, Content, EmbedContentConfig, FunctionDeclaration, GenerateContentParameters, GenerateContentResponse, GoogleGenAI, Part } from "@google/genai";
 import { App, Notice } from "obsidian";
 import { z } from "zod";
 
@@ -25,6 +25,52 @@ interface UnifiedSDKParams extends GenerateContentParameters {
     system_instruction?: unknown;
     systemInstruction?: unknown;
     tools?: unknown;
+}
+
+/**
+ * Retry budget for opening a Gemini stream.
+ *
+ * The SDK runs exactly one fetch unless retry options are supplied, and it opens the
+ * first hop outside its own continuation loop, so a failed connect there is the caller's
+ * to retry. Attempts stay small on purpose: the Researcher is a live chat, and every
+ * delay is multiplied by a jitter factor of 1-2, so four attempts is roughly 7 to 14
+ * seconds of silence before the user sees an actionable error. 429 is deliberately not
+ * retried: the SDK never reads Retry-After, so a rate limit would be re-attempted blindly
+ * and fail again instead of surfacing Google's own message.
+ */
+const STREAM_RETRY = {
+    ATTEMPTS: 4,
+    INITIAL_DELAY_SECONDS: 1,
+    MAX_DELAY_SECONDS: 10,
+    RETRYABLE_STATUS_CODES: [408, 500, 502, 503, 504, 529]
+} as const;
+
+/**
+ * Splits a failed Gemini request into the detail worth showing and its HTTP status.
+ *
+ * The SDK stringifies Google's JSON error body into `ApiError.message`, which is both
+ * noisy in the chat bubble and duplicated work for the reader. Prefer the sentence
+ * inside the envelope when it parses, and fall back to the raw text otherwise (non-JSON
+ * bodies are stringified verbatim). A statusless rejection is a transport failure: the
+ * request never produced a response.
+ */
+function describeRequestFailure(err: unknown): { detail: string; status: number | undefined } {
+    const detail = err instanceof Error ? err.message : String(err);
+    if (!(err instanceof ApiError)) {
+        return { detail, status: undefined };
+    }
+
+    try {
+        const parsed = JSON.parse(detail) as { error?: { message?: unknown } };
+        const message = parsed.error?.message;
+        if (typeof message === "string" && message.trim().length > 0) {
+            return { detail: message, status: err.status };
+        }
+    } catch {
+        // Not JSON: keep the verbatim text below.
+    }
+
+    return { detail, status: err.status };
 }
 
 
@@ -235,10 +281,11 @@ export class GeminiProvider implements IModelProvider, IReasoningClient, IEmbedd
 
         const tools = this.formatTools(activeTools);
 
+        const modelId = options.modelId || this.settings.chatModel;
         const requestParams: UnifiedSDKParams = {
             config: {},
             contents: contents,
-            model: options.modelId || this.settings.chatModel
+            model: modelId
         };
         const toolObjects = [] as import('@google/genai').Tool[];
         if (tools && tools.length > 0) {
@@ -269,7 +316,37 @@ export class GeminiProvider implements IModelProvider, IReasoningClient, IEmbedd
 
         logger.debug("[Agent] Final Request Params", requestParams);
 
-        const streamResponse = await client.models.generateContentStream(requestParams);
+        if (requestParams.config) {
+            // Scoped to this call: the SDK merges per-request http options over the
+            // client's, so embedding and other unary traffic keeps its own behaviour.
+            requestParams.config.httpOptions = {
+                retryOptions: {
+                    attempts: STREAM_RETRY.ATTEMPTS,
+                    httpStatusCodes: [...STREAM_RETRY.RETRYABLE_STATUS_CODES],
+                    initialDelay: STREAM_RETRY.INITIAL_DELAY_SECONDS,
+                    maxDelay: STREAM_RETRY.MAX_DELAY_SECONDS
+                }
+            };
+            // Assigned after the debug log so the logged payload is the request as
+            // configured, without a live signal object attached.
+            requestParams.config.abortSignal = options.signal;
+        }
+
+        let streamResponse: AsyncGenerator<GenerateContentResponse>;
+        try {
+            streamResponse = await client.models.generateContentStream(requestParams);
+        } catch (err: unknown) {
+            // A Stop pressed before the first chunk rejects right here. Never relabel it
+            // as a provider failure: AgentService maps cancellation by these shapes.
+            if (options.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+                throw err;
+            }
+            const { detail, status } = describeRequestFailure(err);
+            const message = status === undefined
+                ? `Google request failed for model ${modelId}: ${detail}. Check your connection, proxy or firewall.`
+                : `Google request failed (Status ${status}) for model ${modelId}: ${detail}`;
+            throw new ProviderError(message, "google", status);
+        }
 
         const accumulatedParts: Part[] = [];
         let activeThoughtSignature: string | undefined;

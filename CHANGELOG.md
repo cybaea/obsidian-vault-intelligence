@@ -13,6 +13,8 @@ Security fixes should be added to a `### Security` section and include the CVE a
 
 ### User features
 
+-   Researcher, Gemini: a connection that drops before the first token no longer ends the turn. The request makes up to four attempts over about seven to fourteen seconds before reporting anything, **Stop** cancels the pending request, and a failure reports Google's own status and message, so an invalid key or an exhausted quota reads as such rather than as a bare `Failed to fetch`. Rate limits are not retried. A connection that drops after the answer has started is still fatal. The Ollama and OpenAI-compatible streams already cancel on **Stop**, but a dropped connection there still ends the turn at once.
+
 ### Security
 
 -   Mermaid diagrams: commit a JSON-only `.mermaidlintrc.json` and pin `@mermaid-lint/cli` to an exact version, so a pull request cannot get JavaScript executed by the mermaid lint step. mermaid-lint imports `.mermaidlintrc.js` or `mermaid-lint.config.js` when it finds one, which is arbitrary code execution inside `npm run lint`; its search prefers `package.json` → `mermaidLint`, then `.mermaidlintrc`, then `.mermaidlintrc.json`, so the committed JSON shadows those files. `tests/dependencies/mermaid-lint-config.test.ts` fails if a JavaScript config, an extensionless `.mermaidlintrc`, a `mermaidLint` key, or an inexact or lockfile-divergent pin appears, and the PR review workflow screens a diff for the same four before it installs anything. `.mermaidlintcache` is gitignored, because a forged cache committed to the tree can replay stored findings and silence the linter in a run that passes `--cache`. Nothing changes for users.

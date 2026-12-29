@@ -1,8 +1,10 @@
+import { ApiError } from '@google/genai';
 import { App } from 'obsidian';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GeminiProvider } from '../../src/services/GeminiProvider';
 import { VaultIntelligenceSettings } from '../../src/settings';
+import { ProviderError } from '../../src/types/providers';
 
 vi.mock('obsidian', () => ({
     App: vi.fn(),
@@ -170,6 +172,131 @@ describe('GeminiProvider Streaming', () => {
         const finalChunk = chunks[chunks.length - 1];
         expect(finalChunk.rawContent).toBeDefined();
         expect(finalChunk.rawContent[0].text).toBe('Final Answer');
+    });
+
+    it('should bound the stream open with SDK retries and carry the abort signal', async () => {
+        const controller = new AbortController();
+        const mockStream = (async function* () {
+            await Promise.resolve();
+            yield { candidates: [{ content: { parts: [{ text: 'ok' }] } }] };
+        })();
+        const generateContentStream = vi.fn().mockResolvedValue(mockStream);
+        (service as any).getClient = vi.fn().mockResolvedValue({ models: { generateContentStream } });
+
+        for await (const _chunk of service.generateMessageStream(
+            [{ content: 'hi', role: 'user' }],
+            { modelId: 'gemini-4-neon', signal: controller.signal }
+        )) {
+            // Drain the stream; only the request parameters are under test here.
+        }
+
+        const params = generateContentStream.mock.calls[0]?.[0] as {
+            config: {
+                abortSignal?: AbortSignal,
+                httpOptions?: {
+                    retryOptions?: { attempts?: number, httpStatusCodes?: number[], maxDelay?: number },
+                    timeout?: number
+                }
+            }
+        };
+        expect(params.config.httpOptions?.retryOptions?.attempts).toBe(4);
+        expect(params.config.httpOptions?.retryOptions?.maxDelay).toBe(10);
+        expect(params.config.httpOptions?.retryOptions?.httpStatusCodes).not.toContain(429);
+        // A timeout here would be a whole-stream deadline, cutting long answers off.
+        expect(params.config.httpOptions?.timeout).toBeUndefined();
+        expect(params.config.abortSignal).toBe(controller.signal);
+    });
+
+    it('should wrap a statusless transport failure with the model and connection guidance', async () => {
+        (service as any).getClient = vi.fn().mockResolvedValue({
+            models: { generateContentStream: vi.fn().mockRejectedValue(new TypeError('Failed to fetch')) }
+        });
+
+        const error = await service.generateMessageStream(
+            [{ content: 'hi', role: 'user' }],
+            { modelId: 'gemini-4-neon' }
+        ).next().then(() => null, (e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ProviderError);
+        const providerError = error as ProviderError;
+        expect(providerError.provider).toBe('google');
+        expect(providerError.status).toBeUndefined();
+        expect(providerError.message).toContain('gemini-4-neon');
+        expect(providerError.message).toContain('Failed to fetch');
+        expect(providerError.message).toContain('proxy');
+    });
+
+    it('should keep the SDK status and Google message when the request is rejected by the API', async () => {
+        const apiError = new ApiError({
+            message: JSON.stringify({
+                error: {
+                    code: 429,
+                    message: 'You exceeded your current quota, please check your plan and billing details.',
+                    status: 'RESOURCE_EXHAUSTED'
+                }
+            }),
+            status: 429
+        });
+        (service as any).getClient = vi.fn().mockResolvedValue({
+            models: { generateContentStream: vi.fn().mockRejectedValue(apiError) }
+        });
+
+        const error = await service.generateMessageStream(
+            [{ content: 'hi', role: 'user' }],
+            { modelId: 'gemini-4-neon' }
+        ).next().then(() => null, (e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ProviderError);
+        const providerError = error as ProviderError;
+        expect(providerError.status).toBe(429);
+        expect(providerError.message).toContain('Status 429');
+        // The JSON envelope is unwrapped, so the user reads Google's sentence.
+        expect(providerError.message).toContain('exceeded your current quota');
+        expect(providerError.message).not.toContain('"error"');
+        expect(providerError.message).not.toContain('proxy');
+    });
+
+    it('should rethrow a cancellation before the first chunk without relabelling it', async () => {
+        const controller = new AbortController();
+        controller.abort();
+        const abortError = new DOMException('The operation was aborted.', 'AbortError');
+        (service as any).getClient = vi.fn().mockResolvedValue({
+            models: { generateContentStream: vi.fn().mockRejectedValue(abortError) }
+        });
+
+        const error = await service.generateMessageStream(
+            [{ content: 'hi', role: 'user' }],
+            { signal: controller.signal }
+        ).next().then(() => null, (e: unknown) => e);
+
+        expect(error).toBe(abortError);
+        expect(error).not.toBeInstanceOf(ProviderError);
+    });
+
+    it('should not re-request the stream when it fails after the first chunk', async () => {
+        const generateContentStream = vi.fn().mockImplementation(() => Promise.resolve((async function* () {
+            await Promise.resolve();
+            yield { candidates: [{ content: { parts: [{ text: 'Partial' }] } }] };
+            throw new TypeError('Failed to fetch');
+        })()));
+        (service as any).getClient = vi.fn().mockResolvedValue({ models: { generateContentStream } });
+
+        const chunks: any[] = [];
+        const error = await (async () => {
+            try {
+                for await (const chunk of service.generateMessageStream([{ content: 'hi', role: 'user' }], {})) {
+                    chunks.push(chunk);
+                }
+                return null;
+            } catch (e: unknown) {
+                return e;
+            }
+        })();
+
+        expect(chunks.filter(chunk => chunk.text === 'Partial')).toHaveLength(1);
+        expect(generateContentStream).toHaveBeenCalledTimes(1);
+        expect(error).toBeInstanceOf(ProviderError);
+        expect((error as ProviderError).message).toContain('Streaming error');
     });
 });
 

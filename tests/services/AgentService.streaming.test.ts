@@ -2,6 +2,7 @@ import { App } from 'obsidian';
 import { beforeEach, describe, expect, it, vi, Mock } from 'vitest';
 
 import { AgentService } from '../../src/services/AgentService';
+import { ProviderError } from '../../src/types/providers';
 
 vi.mock('../../src/tools/ToolRegistry', () => ({
     ToolRegistry: class {
@@ -150,5 +151,78 @@ describe('AgentService Streaming', () => {
         expect(finalChunk.isCancelled).toBe(true);
         expect(finalChunk.isDone).toBe(true);
         expect(finalChunk.error).toBe('Agent explicitly stopped.');
+    });
+
+    it('should report cancellation when the provider stream rejects on abort', async () => {
+        const controller = new AbortController();
+        // The abort fires inside the generator, after processToolLoop has already opened
+        // the stream: aborting before chatStream would break the loop at its own guard
+        // (AgentService.ts:335) and never reach the catch this test is about.
+        const mockStream = (async function* () {
+            await Promise.resolve();
+            controller.abort();
+            throw new DOMException('The operation was aborted.', 'AbortError');
+            yield { text: 'unreachable' };
+        })();
+        (mockReasoningClient as { generateMessageStream: Mock }).generateMessageStream.mockReturnValue(mockStream);
+
+        const chunks: unknown[] = [];
+        for await (const chunk of service.chatStream([], 'test', [], { signal: controller.signal })) {
+            chunks.push(chunk);
+        }
+
+        // Proves the rejection path was taken, not the empty post-loop branch.
+        expect((mockReasoningClient as { generateMessageStream: Mock }).generateMessageStream).toHaveBeenCalledTimes(1);
+
+        const finalChunk = chunks[chunks.length - 1] as { error: string, isCancelled: boolean, isDone: boolean };
+        expect(finalChunk.isCancelled).toBe(true);
+        expect(finalChunk.isDone).toBe(true);
+        expect(finalChunk.error).toBe('Agent explicitly stopped.');
+    });
+
+    it('should surface a provider failure with the status hint instead of raw JSON', async () => {
+        const mockStream = (async function* () {
+            await Promise.resolve();
+            throw new ProviderError(
+                'Google request failed (Status 429) for model gemini-4-neon: You exceeded your current quota.',
+                'google',
+                429
+            );
+            yield { text: 'unreachable' };
+        })();
+        (mockReasoningClient as { generateMessageStream: Mock }).generateMessageStream.mockReturnValue(mockStream);
+
+        const chunks: unknown[] = [];
+        for await (const chunk of service.chatStream([], 'test', [], {})) {
+            chunks.push(chunk);
+        }
+
+        const finalChunk = chunks[chunks.length - 1] as { error: string, isCancelled?: boolean };
+        expect(finalChunk.error).toContain('Status 429');
+        expect(finalChunk.error).toContain('exceeded your current quota');
+        expect(finalChunk.error).toContain('Rate limited');
+        expect(finalChunk.isCancelled).toBeUndefined();
+    });
+
+    it('should ask for the API key when the provider reports an auth failure', async () => {
+        const mockStream = (async function* () {
+            await Promise.resolve();
+            throw new ProviderError(
+                'Google request failed (Status 403) for model gemini-4-neon: Permission denied.',
+                'google',
+                403
+            );
+            yield { text: 'unreachable' };
+        })();
+        (mockReasoningClient as { generateMessageStream: Mock }).generateMessageStream.mockReturnValue(mockStream);
+
+        const chunks: unknown[] = [];
+        for await (const chunk of service.chatStream([], 'test', [], {})) {
+            chunks.push(chunk);
+        }
+
+        const finalChunk = chunks[chunks.length - 1] as { error: string };
+        expect(finalChunk.error).toContain('Please check your API key.');
+        expect(finalChunk.error).not.toContain('Rate limited');
     });
 });

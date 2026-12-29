@@ -38,6 +38,15 @@ This means you are hitting Google's rate limit (Tokens Per Minute or Requests Pe
 * **Cause:** Often happens during the initial vault index if you have many notes, or if your **Context Window Budget** is set very high (sending 1M tokens at once).
 * **Fix 1:** Go to **Settings > Indexing & Search** and increase the **Indexing delay** to `1000ms` or higher.
 * **Fix 2:** Lower your **Context window budget** to `100,000` tokens.
+* **Note:** The plugin does not retry a rate limit behind your back. Google's own message is shown straight away, with a pointer back to this section, because a blind retry would usually fail again and only add seconds of silence.
+
+### "Failed to fetch" or a connection error before the answer starts
+
+* **Cause:** The request never reached Google, so there is no HTTP status to report. A VPN that dropped, a proxy or firewall that blocks `generativelanguage.googleapis.com`, or a network that changed interface mid-request all look the same from inside the plugin. On a network that advertises a broken IPv6 route, the first attempt can fail and a later one succeed.
+* **What the plugin does:** With Gemini it makes up to four attempts to open the connection before showing this error, roughly seven to fourteen seconds in total, and pressing **Stop** cancels the pending request immediately. An Ollama or OpenAI-compatible endpoint is attempted once and fails at once; **Stop** cancels those requests too.
+* **Fix 1:** Retry the question once the connection is back. If it clears, the cause was transient.
+* **Fix 2:** If it repeats, check your VPN or proxy, then confirm the host answers outside Obsidian with `curl -s -o /dev/null -w "%{http_code}" https://generativelanguage.googleapis.com/`. Add the host to your allow-list if a firewall rejects it.
+* **Note:** A drop after text has already appeared in the chat is still fatal. Gemini can only resume a long answer from a checkpoint the server issued, so an ordinary answer cannot be replayed without risking duplicated text.
 
 ### "Model not found"
 
