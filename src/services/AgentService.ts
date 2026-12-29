@@ -5,7 +5,7 @@ import { GraphService } from "../services/GraphService";
 import { VaultIntelligenceSettings, DEFAULT_SETTINGS, DEFAULT_SYSTEM_PROMPT } from "../settings";
 import { FileTools } from "../tools/FileTools";
 import { ToolRegistry } from "../tools/ToolRegistry";
-import { IEmbeddingClient, IToolDefinition, StreamChunk, ToolCall, ToolResult, UnifiedMessage, IReasoningClient, IModelProvider } from "../types/providers";
+import { IEmbeddingClient, IToolDefinition, StreamChunk, ToolCall, ToolResult, UnifiedMessage, IReasoningClient, IModelProvider, ProviderError } from "../types/providers";
 import { VaultSearchResult } from "../types/search";
 import { logger } from "../utils/logger";
 import { ContextAssembler } from "./ContextAssembler";
@@ -34,6 +34,22 @@ interface InternalWorkspaceLeaf {
         activeLeaf?: WorkspaceLeaf;
         type: string;
     };
+}
+
+/**
+ * Guidance appended to a provider failure, keyed on the status the provider reported.
+ *
+ * Replaces a substring match on "400", which depended on the error text carrying the
+ * digits and never fired for a 403 from an invalid key.
+ */
+function describeProviderFailureHint(status: number | undefined): string {
+    if (status === 400 || status === 401 || status === 403) {
+        return " Please check your API key.";
+    }
+    if (status === 429) {
+        return " Rate limited; see the troubleshooting guide.";
+    }
+    return "";
 }
 
 /**
@@ -285,10 +301,18 @@ export class AgentService {
             logger.error("Error in AgentService chatStream", e);
             const errorMessage = e instanceof Error ? e.message : String(e);
 
-            if (errorMessage.includes("400") || errorMessage.includes("API key")) {
-                yield { error: `I encountered an error connecting to the AI provider (Status 400). Please check your API key. Details: ${errorMessage}`, isDone: true };
-            } else if ((e instanceof DOMException && e.name === "AbortError") || errorMessage.includes("AbortError") || errorMessage.includes("aborted")) {
+            const isCancellation = options.signal?.aborted
+                || (e instanceof DOMException && e.name === "AbortError")
+                || errorMessage.includes("AbortError")
+                || errorMessage.includes("aborted");
+
+            if (isCancellation) {
                 yield { error: "Agent explicitly stopped.", isCancelled: true, isDone: true };
+            } else if (e instanceof ProviderError) {
+                yield { error: `${e.message}${describeProviderFailureHint(e.status)}`, isDone: true };
+            } else if (errorMessage.includes("400") || errorMessage.includes("API key")) {
+                // Legacy path for providers whose streaming rejections are plain Errors.
+                yield { error: `I encountered an error connecting to the AI provider (Status 400). Please check your API key. Details: ${errorMessage}`, isDone: true };
             } else {
                 yield { error: errorMessage, isDone: true };
             }
