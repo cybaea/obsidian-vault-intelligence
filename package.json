@@ -44,7 +44,7 @@
   "license": "MIT",
   "devDependencies": {
     "@eslint-community/eslint-plugin-eslint-comments": "^4.5.0",
-    "@mermaid-lint/cli": "0.87.0",
+    "@mermaid-lint/cli": "0.88.0",
     "@types/node": "^26.0.0",
     "@vitest/coverage-v8": "^5.0.0",
     "@vitest/ui": "^5.0.0",
@@ -89,7 +89,7 @@
   "overrides": {
     "global-agent": "^4.1.11",
     "esbuild": "0.28.2",
-    "minimatch": "^11.0.30",
+    "minimatch": "^11.0.31",
     "katex": "0.19.4",
     "smol-toml": "^1.9.1",
     "vite": "$vite",
