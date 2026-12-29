@@ -13,6 +13,12 @@ Security fixes should be added to a `### Security` section and include the CVE a
 
 ### User features
 
+### Developer features
+
+## [9.10.4] - 2026-12-29
+
+### User features
+
 -   Researcher, Gemini: a connection that drops before the first token is now retried, up to four attempts over roughly 7 to 14 seconds, and **Stop** cancels the pending attempt. A failure reports Google's own status and message, so an invalid key or an exhausted quota reads as such rather than as a bare `Failed to fetch`. Rate limits are not retried, and a drop after the answer has started still ends the turn. The Ollama and OpenAI-compatible connections cancel on **Stop** but do not retry a dropped connection.
 
 ### Security
