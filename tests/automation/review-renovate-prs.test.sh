@@ -176,6 +176,16 @@ RETRY_HELD=0
 record_outcome 807 deadbee error
 expect_status 1 "error outcome is retried on the next run" is_settled 807 deadbee
 
+# A deferral is re-checked, but only through the pre-flight gate: it must never be
+# recorded as an error, which is what bought PR #865 a review every five minutes.
+record_outcome 865 0bb7a33 deferred
+expect_status 1 "deferred outcome is re-checked on the next run" is_settled 865 0bb7a33
+
+check yes "$(outcome_settled merged)" "merged outcome is settled"
+check yes "$(outcome_settled skipped)" "skipped outcome is settled"
+check no "$(outcome_settled deferred)" "deferred outcome is not settled"
+check no "$(outcome_settled error)" "error outcome is not settled"
+
 record_outcome 804 abc1234 merged
 RETRY_HELD=1
 expect_status 0 "merged PR is never re-evaluated" is_settled 804 abc1234
@@ -225,6 +235,21 @@ done
 contains "$AUDIT_RECIPE" 'startswith("## PR #")' "audit selects the review comment explicitly"
 lacks "$AUDIT_RECIPE" '.comments[-1]' "audit does not audit the last comment blindly"
 contains "$AUDIT_RECIPE" 'low-deps' "audit knows the low-deps tier"
+
+# The review comment must be idempotent per commit: the recipe appends a marker as
+# the last line and checks for it before posting, which is why the `## PR #` heading
+# stays first for the audit selector above.
+contains "$REVIEW_RECIPE" 'goose-review:' "review recipe marks its comment per commit"
+contains "$REVIEW_RECIPE" 'already on PR' "review recipe skips a duplicate comment"
+contains "$REVIEW_RECIPE" 'as the final line of' "review recipe puts the marker last"
+heading_line=$(grep -n 'Start the comment with this exact heading' "$REVIEW_RECIPE" | cut -d: -f1)
+marker_line=$(grep -n 'goose-review:' "$REVIEW_RECIPE" | head -n 1 | cut -d: -f1)
+if [ -n "$heading_line" ] && [ -n "$marker_line" ] && [ "$heading_line" -lt "$marker_line" ]; then
+  printf 'ok   review recipe keeps the ## PR # heading first\n'
+else
+  printf 'FAIL review recipe must state the heading before the trailing marker\n' >&2
+  FAILURES=$((FAILURES + 1))
+fi
 
 # --- State pruning ----------------------------------------------------------
 STATE_FILE="$WORK/prune.txt"
