@@ -339,6 +339,69 @@ contains "$RENOVATE_STATE_DIR/reviewed.txt" "991:$SHA:held" "state for an open p
 contains "$RENOVATE_STATE_DIR/reviewed.txt" "991:c5825a5" "legacy two-field state is kept verbatim"
 contains "$RENOVATE_STATE_DIR/pruned" "$(date +%F)" "pruning runs at most once per day"
 
+# --- Scenario 10: a PR waiting on CI is deferred, never re-reviewed ----------
+# The 865 regression: checks stayed queued during an Actions backlog, the wait was
+# recorded as an error, and each retry bought a full review plus a fresh comment.
+reset_stub "$PR" "$SHA" \
+  "$LOW_DEPS_VERDICT" \
+  "$GOOD_AUDIT" \
+  '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"1111111111111111111111111111111111111111","statusCheckRollup":[{"name":"lint","status":"QUEUED"},{"name":"build","status":"QUEUED"},{"name":"test","status":"QUEUED"},{"name":"Analyze","status":"QUEUED"}]}'
+export RENOVATE_STATE_DIR="$WORK/state10"
+
+AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run10.log" 2>&1
+check 0 "$?" "deferred run exits successfully"
+contains "$WORK/state10/reviewed.txt" "$PR:$SHA:deferred" "queued checks are recorded as deferred, not as an error"
+if [ -s "$STUB_DIR/goose-runs" ]; then
+  check "no review" "review ran" "a PR waiting on CI spends no review"
+else
+  check "no review" "no review" "a PR waiting on CI spends no review"
+fi
+check 1 "$(cat "$STUB_DIR/comment-count")" "the deferral posts exactly one comment"
+contains "$STUB_DIR/comment-1.md" "goose-decision:waiting:${SHA:0:7}" "the deferral comment is idempotent"
+contains "$STUB_DIR/comment-1.md" "4 check(s) still queued or running" "the deferral names the pending checks"
+if grep -qF "Action required" "$STUB_DIR/comment-1.md" 2>/dev/null; then
+  check "no action" "action" "the deferral asks for no manual merge"
+else
+  check "no action" "no action" "the deferral asks for no manual merge"
+fi
+
+# A second tick re-checks, and still costs neither a review nor a comment.
+AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run10b.log" 2>&1
+check 0 "$?" "second deferred run exits successfully"
+check 1 "$(cat "$STUB_DIR/comment-count")" "a second tick adds no comment"
+if [ -s "$STUB_DIR/goose-runs" ]; then
+  check "no review" "review ran" "a second tick spends no review"
+else
+  check "no review" "no review" "a second tick spends no review"
+fi
+
+# Once the checks report, the same commit is reviewed and merged on that tick.
+printf '%s\n' '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"1111111111111111111111111111111111111111","statusCheckRollup":[{"name":"lint","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"build","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"test","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"Analyze","status":"COMPLETED","conclusion":"SUCCESS"}]}' > "$STUB_DIR/live.json"
+AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run10c.log" 2>&1
+check 0 "$?" "resumed run exits successfully"
+contains "$STUB_DIR/goose-runs" "review-pr.yaml" "the review runs once the checks report"
+contains "$STUB_DIR/merges" "pr merge $PR" "the PR merges once the checks report"
+contains "$WORK/state10/reviewed.txt" "$PR:$SHA:merged" "the resumed run is recorded as merged"
+
+# --- Scenario 11: a rollup GitHub has not filled in yet also defers -----------
+# Between a push and the first check run the rollup is empty, which is "not ready",
+# not "green": a merge would fail on the required status checks of the ruleset.
+reset_stub "$PR" "$SHA" \
+  "$LOW_DEPS_VERDICT" \
+  "$GOOD_AUDIT" \
+  '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"1111111111111111111111111111111111111111","statusCheckRollup":[]}'
+export RENOVATE_STATE_DIR="$WORK/state11"
+
+AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run11.log" 2>&1
+check 0 "$?" "empty-rollup run exits successfully"
+contains "$WORK/state11/reviewed.txt" "$PR:$SHA:deferred" "an empty rollup defers instead of merging"
+contains "$STUB_DIR/comment-1.md" "has not registered any check runs yet" "the deferral explains the empty rollup"
+if [ -f "$STUB_DIR/merges" ]; then
+  check "no merge" "merged $(wc -l < "$STUB_DIR/merges") PRs" "an empty rollup never merges"
+else
+  check "no merge" "no merge" "an empty rollup never merges"
+fi
+
 if [ "$FAILURES" -ne 0 ]; then
   printf '%d pipeline test failure(s)\n' "$FAILURES" >&2
   exit 1

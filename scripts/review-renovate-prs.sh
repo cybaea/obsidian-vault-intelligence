@@ -6,13 +6,20 @@
 #   install -m 0755 scripts/review-renovate-prs.sh ~/.local/bin/review-renovate-prs.sh
 #
 # Pipeline, one pull request at a time:
+#   0. pre-flight        - one API call confirms the PR is open, unmoved, done
+#                         with CI, and mergeable. A PR that fails the gate is
+#                         deferred for the cost of that call and nothing else,
+#                         so a CI backlog can never turn into a review - and a
+#                         review comment - every five minutes.
 #   1. review-pr.yaml   - rebase, verify, smoke-test in Obsidian, post a review
-#                         comment, and write /tmp/goose-verdict-<pr>.json.
+#                         comment once per commit, and write
+#                         /tmp/goose-verdict-<pr>.json.
 #   2. audit-merge.yaml - adversarial second opinion on the diff, the CI state,
 #                         and the review comment.
 # Every safe PR reaches phase 2, so a manual merge gets a second opinion too.
 # Every non-merge outcome is reported on the pull request and labelled, so a
-# held PR never looks like a stalled service.
+# held PR never looks like a stalled service, and a deferred one says what it
+# is waiting for instead of going quiet.
 #
 # Usage:
 #   review-renovate-prs.sh [--retry-held] [--self-test]
@@ -87,6 +94,49 @@ ui_note() {
     printf 'recommended, but the changed UI code path is proven unused'
   else
     printf 'required'
+  fi
+}
+
+# Pre-flight outcome. Prints: defer | review
+#
+# The gate answers the questions that used to be asked only after a two-minute
+# review: are the checks still running, and has GitHub finished computing
+# mergeability? Deferring is free, reviewing is not, so anything unsettled is
+# deferred here rather than paid for by a full review. A failed check is not
+# deferred: the review still runs so that the hold can quote a risk tier.
+#
+# `total` is the number of registered check runs. Zero means GitHub has not
+# registered any yet, which for a repository whose ruleset requires status
+# checks is indistinguishable from "still queueing", and a merge attempt would
+# only fail with "Required status check is expected".
+preflight_stage() {
+  local draft="$1"
+  local mergeable="$2"
+  local pending="$3"
+  local total="$4"
+  if [ "$draft" = "true" ] || [ "$mergeable" = "UNKNOWN" ] || [ "$pending" -ne 0 ] || [ "$total" -eq 0 ]; then
+    printf 'defer'
+    return 0
+  fi
+  printf 'review'
+}
+
+# Why a pre-flight deferred, in the order preflight_stage tests the conditions.
+deferral_reason() {
+  local draft="$1"
+  local mergeable="$2"
+  local pending="$3"
+  local total="$4"
+  if [ "$draft" = "true" ]; then
+    printf 'still a draft'
+  elif [ "$mergeable" = "UNKNOWN" ]; then
+    printf 'GitHub is still computing mergeability'
+  elif [ "$pending" -ne 0 ]; then
+    printf '%s check(s) still queued or running' "$pending"
+  elif [ "$total" -eq 0 ]; then
+    printf 'GitHub has not registered any check runs yet'
+  else
+    printf 'not ready to review'
   fi
 }
 
@@ -167,6 +217,18 @@ run_self_test() {
   assert_eq audit "$(verdict_stage true low false yes)" "low tier proceeds to the audit"
   assert_eq audit "$(verdict_stage true low-deps false yes)" "low-deps proceeds to the audit"
 
+  assert_eq defer "$(preflight_stage false MERGEABLE 4 4)" "865-style queued checks defer instead of reviewing"
+  assert_eq defer "$(preflight_stage false MERGEABLE 1 6)" "one running check defers"
+  assert_eq defer "$(preflight_stage false UNKNOWN 0 6)" "uncomputed mergeability defers"
+  assert_eq defer "$(preflight_stage true MERGEABLE 0 6)" "a draft defers"
+  assert_eq defer "$(preflight_stage false MERGEABLE 0 0)" "an empty check rollup defers"
+  assert_eq review "$(preflight_stage false MERGEABLE 0 6)" "green checks proceed to the review"
+
+  assert_eq "4 check(s) still queued or running" "$(deferral_reason false MERGEABLE 4 4)" "deferral names the pending checks"
+  assert_eq "still a draft" "$(deferral_reason true MERGEABLE 0 6)" "deferral names the draft state"
+  assert_eq "GitHub is still computing mergeability" "$(deferral_reason false UNKNOWN 0 6)" "deferral names the mergeability wait"
+  assert_eq "GitHub has not registered any check runs yet" "$(deferral_reason false MERGEABLE 0 0)" "deferral names the empty rollup"
+
   if [ "$SELF_TEST_FAILURES" -ne 0 ]; then
     printf '%d self-test failure(s)\n' "$SELF_TEST_FAILURES" >&2
     return 1
@@ -183,26 +245,40 @@ last_outcome() {
   printf '%s' "$outcome"
 }
 
+# Whether an outcome still needs another run. Prints: yes | no
+#
+# `deferred` is deliberately not settled: the PR has to be re-checked once CI
+# reports, and the pre-flight gate makes that re-check a single API call.
+# Recording a deferral as `error` was worse than a lie: it bought a full review
+# - and a fresh review comment - every five minutes for the same commit.
+outcome_settled() {
+  local outcome="$1"
+  case "$outcome" in
+    merged | skipped) printf 'yes' ;;
+    deferred) printf 'no' ;;
+    held)
+      if [ "$RETRY_HELD" -eq 1 ]; then
+        printf 'no'
+      else
+        printf 'yes'
+      fi
+      ;;
+    *) printf 'no' ;;
+  esac
+}
+
 # A PR is settled when its outcome no longer needs another run. Legacy two-field
 # entries predate outcomes and are treated as settled.
 is_settled() {
   local pr="$1"
   local sha="$2"
-  local outcome
   if grep -qxF "${pr}:${sha}" "$STATE_FILE" 2>/dev/null; then
     return 0
   fi
-  outcome=$(last_outcome "$pr" "$sha")
-  case "$outcome" in
-    merged | skipped) return 0 ;;
-    held)
-      if [ "$RETRY_HELD" -eq 1 ]; then
-        return 1
-      fi
-      return 0
-      ;;
-    *) return 1 ;;
-  esac
+  if [ "$(outcome_settled "$(last_outcome "$pr" "$sha")")" = "yes" ]; then
+    return 0
+  fi
+  return 1
 }
 
 record_outcome() {
@@ -331,6 +407,15 @@ post_decision_comment() {
   rm -f "$tmp"
 }
 
+# Check-run counts for a `gh pr view --json statusCheckRollup` payload.
+pending_check_count() {
+  printf '%s' "$1" | jq '[.statusCheckRollup[]? | select(.status == "IN_PROGRESS" or .status == "QUEUED" or .status == "PENDING" or .state == "PENDING")] | length'
+}
+
+total_check_count() {
+  printf '%s' "$1" | jq '[.statusCheckRollup[]?] | length'
+}
+
 ensure_label() {
   local name="$1"
   local colour="$2"
@@ -408,26 +493,52 @@ process_pr() {
   local audit_params=()
   local safe risk ui_check ui_unused env_fail blocking verdict_sha summary
   local sha_match extra
-  local live_pr live_state live_draft live_mergeable live_sha failed_checks pending_checks
-  local lockfile_err audit_approved audit_reason audit_ran merged_state pre_state
+  local live_pr live_state live_draft live_mergeable live_sha failed_checks pending_checks total_checks
+  local lockfile_err audit_approved audit_reason audit_ran merged_state preflight reason
 
-  # Cheap pre-check before spending a review: a PR merged by hand, closed by
-  # Renovate, or force-pushed between listing and now needs no review.
-  if pre_state=$(gh pr view "$pr" --repo "$REPO" --json state,headRefOid \
-    -q '.state + ":" + (.headRefOid[0:7])' 2>/dev/null); then
-    case "$pre_state" in
-      "OPEN:${short_sha}") : ;;
-      OPEN:*)
-        record_outcome "$pr" "$sha" "skipped"
-        echo "Skipped PR #${pr}: head moved to ${pre_state#OPEN:} before the review started."
-        return 0
-        ;;
-      *)
-        record_outcome "$pr" "$sha" "skipped"
-        echo "Skipped PR #${pr}: state is ${pre_state%%:*}."
-        return 0
-        ;;
-    esac
+  # Pre-flight, one API call, before spending a review.
+  #
+  # This used to happen after the review, which meant a PR waiting on a queued
+  # CI job paid for a full review - npm ci, build, test, lint, docs, and an
+  # Obsidian reload - on every timer tick, and the recipe posted a review
+  # comment each time because `error` is retried. GitHub PR #865 collected seven
+  # identical comments in half an hour that way, all for the same commit.
+  #
+  # A PR merged by hand, closed by Renovate, or force-pushed between listing and
+  # now needs no review either, so the same call answers that too.
+  if ! live_pr=$(gh pr view "$pr" --repo "$REPO" \
+    --json state,isDraft,mergeable,headRefOid,statusCheckRollup 2>/dev/null); then
+    record_outcome "$pr" "$sha" "deferred"
+    echo "Deferred PR #${pr}: live state is unreadable; re-checking next run." >&2
+    return 0
+  fi
+
+  live_state=$(printf '%s' "$live_pr" | jq -r '.state')
+  live_draft=$(printf '%s' "$live_pr" | jq -r '.isDraft')
+  live_mergeable=$(printf '%s' "$live_pr" | jq -r '.mergeable')
+  live_sha=$(printf '%s' "$live_pr" | jq -r '.headRefOid')
+  pending_checks=$(pending_check_count "$live_pr")
+  total_checks=$(total_check_count "$live_pr")
+
+  if [ "$live_state" != "OPEN" ]; then
+    record_outcome "$pr" "$sha" "skipped"
+    echo "Skipped PR #${pr}: state is ${live_state}."
+    return 0
+  fi
+  if [ "$live_sha" != "$sha" ]; then
+    record_outcome "$pr" "$sha" "skipped"
+    echo "Skipped PR #${pr}: head moved to ${live_sha:0:7} before the review started."
+    return 0
+  fi
+
+  preflight=$(preflight_stage "$live_draft" "$live_mergeable" "$pending_checks" "$total_checks")
+  if [ "$preflight" = "defer" ]; then
+    reason=$(deferral_reason "$live_draft" "$live_mergeable" "$pending_checks" "$total_checks")
+    record_outcome "$pr" "$sha" "deferred"
+    echo "Deferred PR #${pr}: ${reason}; re-checking next run without a review."
+    post_decision_comment "$pr" "$short_sha" "waiting" "pre-flight gate" \
+      "Waiting for CI — no review spent" "${reason}; the automation re-checks every five minutes and reviews once the checks report." ""
+    return 0
   fi
 
   echo "Reviewing PR #${pr} (${short_sha})..."
@@ -517,8 +628,8 @@ process_pr() {
 
   if ! live_pr=$(gh pr view "$pr" --repo "$REPO" \
     --json state,isDraft,mergeable,headRefOid,statusCheckRollup 2>/dev/null); then
-    record_outcome "$pr" "$sha" "error"
-    echo "ERROR: could not read live state for PR #${pr}; retrying next run." >&2
+    record_outcome "$pr" "$sha" "deferred"
+    echo "WARNING: could not re-read live state for PR #${pr} after the review; retrying next run." >&2
     return 0
   fi
 
@@ -527,7 +638,7 @@ process_pr() {
   live_mergeable=$(printf '%s' "$live_pr" | jq -r '.mergeable')
   live_sha=$(printf '%s' "$live_pr" | jq -r '.headRefOid')
   failed_checks=$(printf '%s' "$live_pr" | jq '[.statusCheckRollup[]? | select(.conclusion == "FAILURE" or .conclusion == "ERROR" or .conclusion == "TIMED_OUT" or .conclusion == "CANCELLED" or .conclusion == "ACTION_REQUIRED" or .conclusion == "STARTUP_FAILURE")] | length')
-  pending_checks=$(printf '%s' "$live_pr" | jq '[.statusCheckRollup[]? | select(.status == "IN_PROGRESS" or .status == "QUEUED" or .status == "PENDING" or .state == "PENDING")] | length')
+  pending_checks=$(pending_check_count "$live_pr")
 
   if [ "$live_state" != "OPEN" ]; then
     record_outcome "$pr" "$sha" "skipped"
@@ -540,8 +651,8 @@ process_pr() {
     return 0
   fi
   if [ "$live_draft" = "true" ] || [ "$live_mergeable" = "UNKNOWN" ] || [ "$pending_checks" -ne 0 ]; then
-    record_outcome "$pr" "$sha" "error"
-    echo "Deferred PR #${pr}: draft=${live_draft} mergeable=${live_mergeable} pending_checks=${pending_checks}; retrying next run."
+    record_outcome "$pr" "$sha" "deferred"
+    echo "Deferred PR #${pr}: draft=${live_draft} mergeable=${live_mergeable} pending_checks=${pending_checks}; re-checking next run."
     return 0
   fi
   if [ "$live_mergeable" != "MERGEABLE" ] || [ "$failed_checks" -ne 0 ]; then

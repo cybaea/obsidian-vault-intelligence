@@ -6,9 +6,12 @@ outcome of each commit, and reports every outcome back on the pull request.
 
 ## Phases
 
+0. The pre-flight gate makes one `gh pr view` call before anything else. A PR that
+   is closed, moved, a draft, still waiting for GitHub to compute mergeability, or
+   still waiting on CI is deferred for the cost of that call and nothing more.
 1. `review-pr.yaml` (`deepseek-v4.1-flash`) rebases the PR locally, runs `npm ci`, build,
    test, lint and docs, reloads the plugin in the `Allan-Dev` vault, posts a review
-   comment, and writes `/tmp/goose-verdict-<pr>.json`.
+   comment once per commit, and writes `/tmp/goose-verdict-<pr>.json`.
 2. `audit-merge.yaml` (`glm-5.3-flash`) tries to disprove the review: it compares the
    diff, the CI checks, and the most recent `## PR #` comment, then writes
    `/tmp/goose-audit-<pr>.json`.
@@ -34,8 +37,18 @@ still `low`.
 
 Before spending a review the script re-reads the PR state, so a pull request merged by
 hand, closed by Renovate, or force-pushed between listing and now is skipped instead of
-reviewed. A merge that `gh pr merge --auto` only queues is recorded as retryable rather
-than as merged, so the next run re-checks it.
+reviewed. The same call decides whether the checks have finished: a PR with queued,
+running, or not-yet-registered checks is deferred, not reviewed, because a review cannot
+change the outcome while CI is unsettled. Deferring costs one API call; a merge that
+`gh pr merge --auto` only queues is recorded as retryable rather than as merged, so the
+next run re-checks it.
+
+Deferral is a state of its own, not an error. GitHub PR #865 showed why that matters:
+its checks stayed queued during an Actions backlog, every run recorded the wait as
+`error`, and `error` is retried, so the pipeline bought a full review and posted a
+fresh review comment every five minutes for one unchanged commit. A deferred PR now
+gets one idempotent "waiting for CI" comment, and the review runs when the checks
+report.
 
 The script merges only when the review says `safe_to_merge`, the head commit has not
 moved, the live PR is mergeable with green checks, the lock file keeps its
@@ -51,12 +64,22 @@ request and labels it `goose:held`. The comment carries an HTML marker
 risk tier and the UI requirement, and for a hold includes the manual merge command.
 A merge clears the label.
 
+A deferral posts a `waiting` decision comment instead, keyed by the same marker, so a PR
+waiting on CI says what it is waiting for and still gets exactly one comment.
+
+The review comment is idempotent by commit as well: `review-pr.yaml` appends
+`<!-- goose-review:<sha> -->` as its last line and greps the PR for that marker before
+posting, so a re-run reports the existing review instead of adding a second one for the
+same commit.
+
 ## State
 
 `~/.local/state/goose-renovate/` holds:
 
-- `reviewed.txt`: `pr:sha:outcome`, where the outcome is `merged`, `held`, `skipped`, or
-  `error`. `error` is retried on the next run. Two-field `pr:sha` entries from older
+- `reviewed.txt`: `pr:sha:outcome`, where the outcome is `merged`, `held`, `skipped`,
+  `deferred`, or `error`. `error` is retried on the next run; `deferred` is re-checked
+  on the next run through the pre-flight gate, which costs one API call and no review.
+  Two-field `pr:sha` entries from older
   versions are treated as settled. Once a day the script drops entries for pull requests
   that are no longer open, so the file tracks the live queue rather than everything ever
   reviewed; a dropped entry costs at most one re-review.
@@ -97,5 +120,5 @@ install -m 0755 scripts/review-renovate-prs.sh ~/.local/bin/review-renovate-prs.
 
 `tests/automation/review-renovate-prs.test.sh` covers the reporting and state helpers.
 `tests/automation/review-renovate-prs.pipeline.test.sh` rehearses the whole ladder with
-stubbed `goose`, `gh`, and `git`, including the 805 and 806 cases. Both run as part of
-`npm test`.
+stubbed `goose`, `gh`, and `git`, including the 805 and 806 cases and the deferral that
+PR #865 exposed. Both run as part of `npm test`.

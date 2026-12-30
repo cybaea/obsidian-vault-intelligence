@@ -87,8 +87,8 @@ instructions: |
      - Ignore harmless Flatpak sandbox lines on stderr (`ERROR:dbus/bus.cc` and `Fontconfig warning`).
      - If `dev:errors` or `dev:console level=error` outputs any plugin errors—or if any `obsidian` CLI command exits non-zero or times out—record the exact output and treat the Obsidian check as failed.
 
-  8. Report Findings on GitHub
-     Post the summary as a comment on the PR using `gh pr comment`.
+  8. Report Findings on GitHub (at most one review comment per commit)
+     Post the summary as a comment on the PR using `gh pr comment`, exactly once per commit: a repeated run for a commit that already carries a review must reuse that comment instead of adding a second one.
      a. Write your detailed findings to a temporary file named `pr_summary.txt`:
         - Start the comment with this exact heading (using the 7-character `SHORT_SHA` recorded in Step 1 before rebasing):
           `## PR #{{ pr_number }} Review — commit \`<SHORT_SHA>\` (\`review-pr\` / \`deepseek-v4.1-flash\`)`
@@ -100,8 +100,20 @@ instructions: |
           - `**UI surface:** not affected` — or the affected view, plus whether the changed UI API is unused and the search that proves it.
         - If this is a security fix, include a section: "**Changelog Entry**: Provide the entry for the `### Security` section, including the CVE/GHSA ID."
         - End with a `### Recommendation` section stating exactly one of **Safe to merge**, **Safe to merge after a manual UI smoke check**, or **Do not merge as-is**, with the rationale.
-     b. Execute the following to post the comment and clean up:
-        `gh pr comment {{ pr_number }} --body-file pr_summary.txt && rm pr_summary.txt`
+        - Append the review marker `<!-- goose-review:<SHORT_SHA> -->` as the final line of `pr_summary.txt`, using the same 7-character `SHORT_SHA`. It renders as nothing; Step 8b greps for it so the same commit can never collect two reviews. Keep the `## PR #` heading as the first line.
+     b. Post it only when the review marker for this commit is not already on the PR, and make that marker the last line of the body. Execute:
+        ```bash
+        SHORT_SHA=<the 7-character SHA recorded in Step 1>
+        existing=$(gh pr view {{ pr_number }} --json comments -q '.comments[].body' 2>/dev/null || true)
+        case "$existing" in
+          *"<!-- goose-review:${SHORT_SHA} -->"*)
+            echo "Review for ${SHORT_SHA} is already on PR #{{ pr_number }}; not posting a duplicate." && rm -f pr_summary.txt ;;
+          *)
+            gh pr comment {{ pr_number }} --body-file pr_summary.txt && rm -f pr_summary.txt ;;
+        esac
+        ```
+        Never post a second review comment for a commit that already has one: report the existing review instead of repeating it. The marker `<!-- goose-review:<SHORT_SHA> -->` renders as nothing; keep it as the last line of the body so the `## PR #` heading stays the first line, because `audit-merge.yaml` selects the review comment by that heading.
+     c. Read the comment back and confirm your report matches what the PR now shows. When the marker was already present, quote the existing comment, not your unsent draft.
 
   9. Cleanup
      Switch back to `main` and delete the local PR branch so the workspace stays clean:
