@@ -26,6 +26,9 @@ case "${1:-} ${2:-}" in
   "pr view")
     case "$*" in
       *"--json comments"*)
+        if [ -f "$state/fail-comments" ]; then
+          exit 1
+        fi
         if [ -s "$state/bodies" ]; then
           cat "$state/bodies"
         fi
@@ -204,6 +207,33 @@ post_decision_comment 809 baddcafe inconclusive "review-pr / test-model" \
   "Review inconclusive — will retry" "DNS was unavailable." ""
 check 3 "$(comment_count)" "inconclusive review posts a comment"
 lacks "$STUB_DIR/comment-3.md" "Action required" "inconclusive review asks for no manual merge"
+
+# --- An unreadable comment list never turns into a second comment ----------
+# GitHub PR #867 taught this the hard way: `gh` read failures used to be read as
+# "no comment yet", so a partial outage posted one duplicate per tick.
+check present "$(comment_state 806 "<!-- goose-decision:hold:f510647 -->")" \
+  "a marker on the PR reads as present"
+check absent "$(comment_state 806 "<!-- goose-decision:hold:deadbee -->")" \
+  "a missing marker reads as absent"
+touch "$STUB_DIR/fail-comments"
+check unknown "$(comment_state 806 "<!-- goose-decision:hold:f510647 -->")" \
+  "an unreadable comment list reads as unknown"
+post_decision_comment 806 f510647 hold "review-pr / test-model" \
+  "Held for manual merge" "Tier low-deps is outside the auto-merge policy." ""
+check 3 "$(comment_count)" "an unreadable comment list suppresses the comment instead of duplicating it"
+notify_once 811 f00dbab hold "Renovate PR #811 held" "because"
+check 2 "$(wc -l < "$STUB_DIR/notifications")" "a new outcome still notifies despite the unreadable list"
+rm -f "$STUB_DIR/fail-comments"
+
+# --- Consecutive deferrals drive the waiting notice threshold --------------
+STATE_FILE="$WORK/deferrals.txt"
+printf '867:aaa:deferred\n867:bbb:deferred\n' > "$STATE_FILE"
+check 2 "$(consecutive_deferrals 867)" "a moving head keeps counting deferrals"
+printf '867:bbb:deferred\n867:ccc:merged\n' > "$STATE_FILE"
+check 0 "$(consecutive_deferrals 867)" "any other outcome resets the deferral count"
+printf '867:ccc:merged\n867:ddd:deferred\n' > "$STATE_FILE"
+check 1 "$(consecutive_deferrals 867)" "a deferral after a merge counts from one"
+check 0 "$(consecutive_deferrals 999)" "an unknown pull request counts no deferrals"
 
 # --- Recipe contracts -------------------------------------------------------
 # The script reads the verdict with defaults, so a key the recipe never writes

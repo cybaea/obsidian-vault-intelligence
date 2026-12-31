@@ -64,8 +64,20 @@ request and labels it `goose:held`. The comment carries an HTML marker
 risk tier and the UI requirement, and for a hold includes the manual merge command.
 A merge clears the label.
 
-A deferral posts a `waiting` decision comment instead, keyed by the same marker, so a PR
-waiting on CI says what it is waiting for and still gets exactly one comment.
+A deferral posts one **waiting notice** instead: a status about the pull request, marked
+`<!-- goose-decision:waiting -->` with no commit in the key. It is posted only after the
+pull request has been deferred on `WAITING_NOTICE_AFTER` consecutive ticks (default three,
+fifteen minutes), so a normal CI run that finishes inside that window produces no comment
+at all, and it is refreshed in place afterwards. Two earlier versions of this were wrong in
+ways GitHub PR #867 and #865 exposed: keying it by commit posted a new notice on every
+Renovate rebase during the wait (#867 collected two in three minutes, the first naming a
+commit that no longer existed), and posting it on the first deferral reported routine CI as
+if something had gone wrong.
+
+Comment reads fail closed. If the comment list cannot be read, the script treats the marker
+as `unknown` and posts nothing, rather than reading "unreadable" as "absent". The first
+version did the latter, which meant a partial outage — reads broken, writes working —
+posted one duplicate per tick for as long as it lasted.
 
 The review comment is idempotent by commit as well: `review-pr.yaml` appends
 `<!-- goose-review:<sha> -->` as its last line and greps the PR for that marker before
