@@ -39,13 +39,11 @@ case "${1:-} ${2:-}" in
   "pr view")
     case "$fields" in
       comments)
+        if [ -f "$state/fail-comments" ]; then exit 1; fi
         if [ -s "$state/bodies" ]; then cat "$state/bodies"; fi
         ;;
       state)
         jq -r '.state' "$state/live.json"
-        ;;
-      state,headRefOid)
-        jq -r '.state + ":" + (.headRefOid[0:7])' "$state/live.json"
         ;;
       *)
         cat "$state/live.json"
@@ -70,6 +68,10 @@ case "${1:-} ${2:-}" in
     ;;
   "pr edit")
     printf '%s\n' "$*" >> "$state/edits"
+    ;;
+  "api graphql")
+    # Refreshing the waiting notice in place. Not a new comment.
+    printf '%s\n' "$*" >> "$state/graphql-edits"
     ;;
   "pr merge")
     printf '%s\n' "$*" >> "$state/merges"
@@ -356,32 +358,47 @@ if [ -s "$STUB_DIR/goose-runs" ]; then
 else
   check "no review" "no review" "a PR waiting on CI spends no review"
 fi
-check 1 "$(cat "$STUB_DIR/comment-count")" "the deferral posts exactly one comment"
-contains "$STUB_DIR/comment-1.md" "goose-decision:waiting:${SHA:0:7}" "the deferral comment is idempotent"
-contains "$STUB_DIR/comment-1.md" "4 check(s) still queued or running" "the deferral names the pending checks"
-if grep -qF "Action required" "$STUB_DIR/comment-1.md" 2>/dev/null; then
-  check "no action" "action" "the deferral asks for no manual merge"
-else
-  check "no action" "no action" "the deferral asks for no manual merge"
-fi
+check 0 "$(cat "$STUB_DIR/comment-count" 2>/dev/null || echo 0)" "the first deferral of a normal CI run posts nothing"
 
-# A second tick re-checks, and still costs neither a review nor a comment.
+# The waiting notice is a status about the PR, so it appears only once the wait is
+# long enough to be worth reporting: three ticks, fifteen minutes.
 AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run10b.log" 2>&1
 check 0 "$?" "second deferred run exits successfully"
-check 1 "$(cat "$STUB_DIR/comment-count")" "a second tick adds no comment"
-if [ -s "$STUB_DIR/goose-runs" ]; then
-  check "no review" "review ran" "a second tick spends no review"
+check 0 "$(cat "$STUB_DIR/comment-count" 2>/dev/null || echo 0)" "the second deferral posts nothing either"
+
+AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run10c.log" 2>&1
+check 0 "$?" "third deferred run exits successfully"
+check 1 "$(cat "$STUB_DIR/comment-count")" "the third deferral posts the waiting notice"
+contains "$STUB_DIR/comment-1.md" "<!-- goose-decision:waiting -->" "the notice is keyed by pull request, not by commit"
+contains "$STUB_DIR/comment-1.md" "Automation status" "the notice reads as a status"
+contains "$STUB_DIR/comment-1.md" "4 check(s) still queued or running" "the notice names the pending checks"
+if grep -qF "Action required" "$STUB_DIR/comment-1.md" 2>/dev/null; then
+  check "no action" "action" "the notice asks for no manual merge"
 else
-  check "no review" "no review" "a second tick spends no review"
+  check "no action" "no action" "the notice asks for no manual merge"
 fi
 
+# A Renovate rebase mid-wait changes the commit. It must refresh the one notice,
+# not add a second: #867 collected two notices in three minutes that way.
+NEW_SHA=3333333333333333333333333333333333333333
+printf '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s","statusCheckRollup":[{"name":"lint","status":"QUEUED"},{"name":"build","status":"QUEUED"},{"name":"test","status":"QUEUED"},{"name":"Analyze","status":"QUEUED"}]}\n' "$NEW_SHA" > "$STUB_DIR/live.json"
+printf '%s:%s\n' "$PR" "$NEW_SHA" > "$STUB_DIR/prs"
+contains "$STUB_DIR/bodies" "<!-- goose-decision:waiting -->" "the notice body is on the PR for the refresh to find"
+AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run10d.log" 2>&1
+check 0 "$?" "rebased deferred run exits successfully"
+check 1 "$(cat "$STUB_DIR/comment-count")" "a rebase during the wait adds no second notice"
+contains "$STUB_DIR/graphql-edits" "updateIssueComment" "the notice is refreshed in place"
+contains "$WORK/state10/reviewed.txt" "$PR:$NEW_SHA:deferred" "the new commit is recorded as deferred"
+
 # Once the checks report, the same commit is reviewed and merged on that tick.
-printf '%s\n' '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"1111111111111111111111111111111111111111","statusCheckRollup":[{"name":"lint","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"build","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"test","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"Analyze","status":"COMPLETED","conclusion":"SUCCESS"}]}' > "$STUB_DIR/live.json"
-AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run10c.log" 2>&1
+printf '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s","statusCheckRollup":[{"name":"lint","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"build","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"test","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"Analyze","status":"COMPLETED","conclusion":"SUCCESS"}]}\n' "$NEW_SHA" > "$STUB_DIR/live.json"
+# The reviewer always reports the commit it reviewed; here that is the rebased head.
+printf '%s\n' "${LOW_DEPS_VERDICT/$SHA/$NEW_SHA}" > "$STUB_DIR/verdict.json"
+AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run10e.log" 2>&1
 check 0 "$?" "resumed run exits successfully"
 contains "$STUB_DIR/goose-runs" "review-pr.yaml" "the review runs once the checks report"
 contains "$STUB_DIR/merges" "pr merge $PR" "the PR merges once the checks report"
-contains "$WORK/state10/reviewed.txt" "$PR:$SHA:merged" "the resumed run is recorded as merged"
+contains "$WORK/state10/reviewed.txt" "$PR:$NEW_SHA:merged" "the resumed run is recorded as merged"
 
 # --- Scenario 11: a rollup GitHub has not filled in yet also defers -----------
 # Between a push and the first check run the rollup is empty, which is "not ready",
@@ -392,7 +409,7 @@ reset_stub "$PR" "$SHA" \
   '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"1111111111111111111111111111111111111111","statusCheckRollup":[]}'
 export RENOVATE_STATE_DIR="$WORK/state11"
 
-AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run11.log" 2>&1
+WAITING_NOTICE_AFTER=1 AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run11.log" 2>&1
 check 0 "$?" "empty-rollup run exits successfully"
 contains "$WORK/state11/reviewed.txt" "$PR:$SHA:deferred" "an empty rollup defers instead of merging"
 contains "$STUB_DIR/comment-1.md" "has not registered any check runs yet" "the deferral explains the empty rollup"
@@ -401,6 +418,24 @@ if [ -f "$STUB_DIR/merges" ]; then
 else
   check "no merge" "no merge" "an empty rollup never merges"
 fi
+
+# --- Scenario 12: an unreadable comment list never duplicates a comment -------
+# Partial outage: reads of the comment list fail while posting still works. Before
+# this was fail-closed the script posted one duplicate per tick, indefinitely.
+reset_stub "$PR" "$SHA" \
+  "$LOW_DEPS_VERDICT" \
+  "$GOOD_AUDIT" \
+  '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"1111111111111111111111111111111111111111","statusCheckRollup":[{"name":"lint","status":"QUEUED"}]}'
+export RENOVATE_STATE_DIR="$WORK/state12"
+touch "$STUB_DIR/fail-comments"
+
+for tick in 1 2 3 4; do
+  WAITING_NOTICE_AFTER=1 AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run12-$tick.log" 2>&1
+  check 0 "$?" "outage tick $tick exits successfully"
+done
+check 0 "$(cat "$STUB_DIR/comment-count" 2>/dev/null || echo 0)" "an unreadable comment list posts nothing, however long the outage lasts"
+contains "$WORK/run12-1.log" "could not read the comments" "the outage is reported in the log instead"
+rm -f "$STUB_DIR/fail-comments"
 
 if [ "$FAILURES" -ne 0 ]; then
   printf '%d pipeline test failure(s)\n' "$FAILURES" >&2

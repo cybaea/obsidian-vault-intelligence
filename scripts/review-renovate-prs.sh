@@ -49,6 +49,13 @@ LOCK_FILE="${RENOVATE_LOCK_FILE:-/tmp/goose-renovate.lock}"
 HELD_LABEL="goose:held"
 AUTO_MERGE_LEVELS="${AUTO_MERGE_LEVELS:-low}"
 
+# A waiting notice is a status about the pull request, not an event about a
+# commit: it is posted once per PR, only after the PR has been deferred this many
+# consecutive ticks, and refreshed in place afterwards. A normal CI run finishes
+# inside three ticks (fifteen minutes) and gets no comment at all.
+WAITING_NOTICE_AFTER="${WAITING_NOTICE_AFTER:-3}"
+WAITING_MARKER='<!-- goose-decision:waiting -->'
+
 SELF_TEST=0
 RETRY_HELD=0
 
@@ -347,14 +354,23 @@ notify_once() {
 }
 
 # --- GitHub reporting -------------------------------------------------------
-comment_exists() {
+# Whether a marker is already on the pull request. Prints: present | absent | unknown
+#
+# `unknown` is a third state on purpose. Collapsing "could not read" into
+# "absent" fails open: during a partial outage the comment list is unreadable
+# while posting still works, so every tick would add another duplicate. An
+# unreadable API is not evidence that no comment exists.
+comment_state() {
   local pr="$1"
   local marker="$2"
   local bodies
-  bodies=$(gh pr view "$pr" --repo "$REPO" --json comments -q '.comments[].body' 2>/dev/null || true)
+  if ! bodies=$(gh pr view "$pr" --repo "$REPO" --json comments -q '.comments[].body' 2>/dev/null); then
+    printf 'unknown'
+    return 0
+  fi
   case "$bodies" in
-    *"$marker"*) return 0 ;;
-    *) return 1 ;;
+    *"$marker"*) printf 'present' ;;
+    *) printf 'absent' ;;
   esac
 }
 
@@ -371,11 +387,19 @@ post_decision_comment() {
   local marker="<!-- goose-decision:${kind}:${short_sha} -->"
   local tmp
   local action=""
+  local state
 
-  if comment_exists "$pr" "$marker"; then
-    echo "Decision comment ${kind}/${short_sha} already on PR #${pr}; not repeating."
-    return 0
-  fi
+  state=$(comment_state "$pr" "$marker")
+  case "$state" in
+    present)
+      echo "Decision comment ${kind}/${short_sha} already on PR #${pr}; not repeating."
+      return 0
+      ;;
+    unknown)
+      echo "WARNING: could not read the comments on PR #${pr}; skipping the ${kind} comment rather than risking a duplicate." >&2
+      return 0
+      ;;
+  esac
 
   case "$decision" in
     *[Hh]eld*)
@@ -414,6 +438,82 @@ pending_check_count() {
 
 total_check_count() {
   printf '%s' "$1" | jq '[.statusCheckRollup[]?] | length'
+}
+
+# Node id of the waiting notice, so it can be refreshed instead of repeated.
+# Fails when the comment is absent or the list cannot be read.
+waiting_comment_id() {
+  local pr="$1"
+  local id
+  if ! id=$(gh pr view "$pr" --repo "$REPO" --json comments \
+    -q '[.comments[] | select(.body | contains("goose-decision:waiting -->")) | .id][0]' 2>/dev/null); then
+    return 1
+  fi
+  if [ -z "$id" ] || [ "$id" = "null" ]; then
+    return 1
+  fi
+  printf '%s' "$id"
+}
+
+# Trailing run of `deferred` outcomes for a pull request, whatever the commit.
+# The state file is the only place that remembers how long a PR has been waiting.
+consecutive_deferrals() {
+  local pr="$1"
+  awk -F: -v p="$pr" '$1 == p { if ($3 == "deferred") n++; else n = 0 } END { print n + 0 }' \
+    "$STATE_FILE" 2>/dev/null || printf '0'
+}
+
+# post_waiting_notice <pr> <reason>
+#
+# One status comment per pull request, posted once the wait is long enough to be
+# worth reporting and refreshed in place afterwards. Keyed by pull request rather
+# than by commit, because a status is about the PR: keying it by SHA posted a new
+# comment on every Renovate rebase during the wait (PR #867 got two in three
+# minutes, the first naming a commit that no longer existed), and posting on the
+# first deferral reported normal CI as if something were wrong.
+post_waiting_notice() {
+  local pr="$1"
+  local reason="$2"
+  local count state node tmp
+
+  count=$(consecutive_deferrals "$pr")
+  if [ "$count" -lt "$WAITING_NOTICE_AFTER" ]; then
+    echo "Deferral ${count}/${WAITING_NOTICE_AFTER} for PR #${pr}; no status comment yet."
+    return 0
+  fi
+
+  state=$(comment_state "$pr" "$WAITING_MARKER")
+  if [ "$state" = "unknown" ]; then
+    echo "WARNING: could not read the comments on PR #${pr}; leaving the waiting notice alone." >&2
+    return 0
+  fi
+
+  tmp=$(mktemp /tmp/goose-waiting-comment-XXXXXX.md)
+  {
+    printf '%s\n' "$WAITING_MARKER"
+    printf '### Automation status — pull request #%s\n\n' "$pr"
+    printf -- '- **Decision:** waiting for CI — no review spent\n'
+    printf -- '- **Reason:** %s\n' "$reason"
+    printf -- '- **What happens next:** the automation re-checks every five minutes and reviews, audits, and merges the PR once the checks report. This comment is refreshed in place for as long as the wait lasts.\n'
+    printf '\n_Auto-merge tiers: `%s`._\n' "$AUTO_MERGE_LEVELS"
+  } >"$tmp"
+
+  if [ "$state" = "present" ]; then
+    if node=$(waiting_comment_id "$pr"); then
+      if gh api graphql \
+        -f query='mutation($id: ID!, $body: String!) { updateIssueComment(input: {id: $id, body: $body}) { issueComment { id } } }' \
+        -f id="$node" -f body="$(cat "$tmp")" >/dev/null 2>&1; then
+        echo "Refreshed the waiting notice on PR #${pr}."
+      else
+        echo "WARNING: could not refresh the waiting notice on PR #${pr}" >&2
+      fi
+    fi
+  elif gh pr comment "$pr" --repo "$REPO" --body-file "$tmp" >/dev/null 2>&1; then
+    echo "Posted the waiting notice on PR #${pr}."
+  else
+    echo "WARNING: failed to post the waiting notice on PR #${pr}" >&2
+  fi
+  rm -f "$tmp"
 }
 
 ensure_label() {
@@ -536,8 +636,7 @@ process_pr() {
     reason=$(deferral_reason "$live_draft" "$live_mergeable" "$pending_checks" "$total_checks")
     record_outcome "$pr" "$sha" "deferred"
     echo "Deferred PR #${pr}: ${reason}; re-checking next run without a review."
-    post_decision_comment "$pr" "$short_sha" "waiting" "pre-flight gate" \
-      "Waiting for CI — no review spent" "${reason}; the automation re-checks every five minutes and reviews once the checks report." ""
+    post_waiting_notice "$pr" "$reason"
     return 0
   fi
 
