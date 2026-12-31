@@ -26,6 +26,12 @@
       "description": "Bump `overrides` entries in package.json instead of lockfile-only updates. npm install with an explicit package argument fails with EOVERRIDE when the package is overridden but is not a direct dependency (see PR #658).",
       "matchDepTypes": ["overrides"],
       "rangeStrategy": "bump"
+    },
+    {
+      "description": "Quarantine `@mermaid-lint`: the package is new, has a single maintainer, and shipped 26 versions in the 19 days to 2026-12-31, so a freshly published tarball is exactly the one we do not want to install and a week of soak removes the window in which a compromised release is usually yanked. Requiring dashboard approval keeps every bumped version a decision rather than a merge, because the config-based mitigations in tests/dependencies/mermaid-lint-config.test.ts are properties of the version we tested, not of the next one.",
+      "matchPackageNames": ["@mermaid-lint/cli", "@mermaid-lint/core"],
+      "minimumReleaseAge": "7 days",
+      "dependencyDashboardApproval": true
     }
   ]
 }
