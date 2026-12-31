@@ -44,7 +44,7 @@
   "license": "MIT",
   "devDependencies": {
     "@eslint-community/eslint-plugin-eslint-comments": "^4.5.0",
-    "@mermaid-lint/cli": "0.89.0",
+    "@mermaid-lint/cli": "0.90.0",
     "@types/node": "^26.0.0",
     "@vitest/coverage-v8": "^5.0.0",
     "@vitest/ui": "^5.0.0",
