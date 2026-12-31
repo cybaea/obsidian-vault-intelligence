@@ -34,6 +34,16 @@ jobs:
       - name: Run Lint
         run: npm run lint
 
+      - name: Verify package signatures
+        # Supply-chain check on the registry side of the install: every tarball in
+        # the tree must carry a registry signature, and every package that publishes
+        # one must carry a provenance attestation. The offline half of this gate is
+        # tests/dependencies/lockfile-integrity.test.ts, which pins the tarball hosts,
+        # the integrity hashes, and the packages allowed to run an install script.
+        # A provenance regression fails here rather than being noticed on a later
+        # `@mermaid-lint/cli` bump.
+        run: npm audit signatures
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15

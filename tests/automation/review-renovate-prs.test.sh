@@ -270,6 +270,9 @@ contains "$AUDIT_RECIPE" 'low-deps' "audit knows the low-deps tier"
 # the last line and checks for it before posting, which is why the `## PR #` heading
 # stays first for the audit selector above.
 contains "$REVIEW_RECIPE" 'goose-review:' "review recipe marks its comment per commit"
+contains "$REVIEW_RECIPE" 'Semver-zero' "review recipe treats a semver-zero bump as major"
+contains "$REVIEW_RECIPE" 'including any bump of a semver-zero package' "the medium tier claims semver-zero bumps"
+contains "$REVIEW_RECIPE" '0.89.0' "review recipe names the bump that was misclassified twice"
 contains "$REVIEW_RECIPE" 'already on PR' "review recipe skips a duplicate comment"
 contains "$REVIEW_RECIPE" 'as the final line of' "review recipe puts the marker last"
 heading_line=$(grep -n 'Start the comment with this exact heading' "$REVIEW_RECIPE" | cut -d: -f1)
