@@ -6,7 +6,10 @@
 #   install -m 0755 scripts/review-renovate-prs.sh ~/.local/bin/review-renovate-prs.sh
 #
 # Pipeline, one pull request at a time:
-#   0. pre-flight        - one API call confirms the PR is open, unmoved, done
+#   0. pre-flight        - the token is read from the keyring (no network) and
+#                         GitHub is probed separately, so a VPN flap skips the
+#                         tick quietly instead of announcing "gh auth expired".
+#                         Then one API call confirms the PR is open, unmoved, done
 #                         with CI, and mergeable. A PR that fails the gate is
 #                         deferred for the cost of that call and nothing else,
 #                         so a CI backlog can never turn into a review - and a
@@ -34,6 +37,14 @@
 #                      runtime dependency bumps merge themselves:
 #                        Environment=AUTO_MERGE_LEVELS=low,low-deps
 #                      (a comma needs no quoting in a systemd drop-in).
+#   NETWORK_ATTEMPTS   Attempts for the GitHub reachability probe. Default 3.
+#   NETWORK_RETRY_DELAY Seconds between those attempts. Default 3.
+#   NETWORK_TIMEOUT    Seconds one probe attempt may take. Default 10.
+#   AUTH_NOTIFY_AFTER  Consecutive runs with a rejected token before one desktop
+#                      alert. Default 3.
+#   UNREACHABLE_NOTIFY_AFTER
+#                      Consecutive runs that could not reach GitHub before one
+#                      desktop alert. Default 6, which is thirty minutes.
 set -euo pipefail
 
 REPO="${RENOVATE_REPO:-cybaea/obsidian-vault-intelligence}"
@@ -44,7 +55,13 @@ AUDIT_RECIPE="$WORKDIR/.goose/recipes/audit-merge.yaml"
 STATE_DIR="${RENOVATE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/goose-renovate}"
 STATE_FILE="$STATE_DIR/reviewed.txt"
 NOTIFIED_FILE="$STATE_DIR/notified.txt"
-AUTH_ALERT_FILE="$STATE_DIR/auth-alerted"
+AUTH_FAILURE_FILE="$STATE_DIR/auth-failures"
+AUTH_NOTIFIED_FILE="$STATE_DIR/auth-notified"
+NETWORK_FAILURE_FILE="$STATE_DIR/network-failures"
+NETWORK_NOTIFIED_FILE="$STATE_DIR/network-notified"
+# Written by the version before 2027-01-01, which conflated the two questions.
+# Removed on sight so an upgraded machine does not keep a stale marker.
+LEGACY_AUTH_ALERT_FILE="$STATE_DIR/auth-alerted"
 LOCK_FILE="${RENOVATE_LOCK_FILE:-/tmp/goose-renovate.lock}"
 HELD_LABEL="goose:held"
 AUTO_MERGE_LEVELS="${AUTO_MERGE_LEVELS:-low}"
@@ -55,6 +72,27 @@ AUTO_MERGE_LEVELS="${AUTO_MERGE_LEVELS:-low}"
 # inside three ticks (fifteen minutes) and gets no comment at all.
 WAITING_NOTICE_AFTER="${WAITING_NOTICE_AFTER:-3}"
 WAITING_MARKER='<!-- goose-decision:waiting -->'
+
+# Pre-flight reachability. `gh auth status` validates the token with an API call
+# and reports a transport error as "the token in keyring is invalid", so a VPN
+# reconnect looked exactly like a revoked credential: on 2027-01-01 two Mullvad
+# reconnects announced "Renovate Automation Paused" while the token was fine.
+# Credentials and reachability are separate probes now: the keyring read needs no
+# network, and only an HTTP answer counts as an answer. Three attempts about three
+# seconds apart ride out a DNS or tunnel flap; anything longer skips the tick
+# quietly, because the timer retries in five minutes.
+NETWORK_ATTEMPTS="${NETWORK_ATTEMPTS:-3}"
+NETWORK_RETRY_DELAY="${NETWORK_RETRY_DELAY:-3}"
+# `gh` sets no connect timeout of its own, so a silently dropped connection
+# (a firewall DROP, not a refused one) would block an attempt for minutes and
+# three of them could outlast the timer. Ten seconds bounds one attempt; the
+# three-attempt worst case stays under forty seconds.
+NETWORK_TIMEOUT="${NETWORK_TIMEOUT:-10}"
+# A rejected token is worth one notification per streak, not one per tick.
+AUTH_NOTIFY_AFTER="${AUTH_NOTIFY_AFTER:-3}"
+# An outage that spans half an hour is a fact about this machine and worth saying;
+# a flap of a few seconds is not. Six ticks is thirty minutes.
+UNREACHABLE_NOTIFY_AFTER="${UNREACHABLE_NOTIFY_AFTER:-6}"
 
 SELF_TEST=0
 RETRY_HELD=0
@@ -350,6 +388,16 @@ notify_once() {
   printf '%s\n' "$key" >>"$NOTIFIED_FILE"
   if command -v notify-send >/dev/null 2>&1; then
     notify-send "$title" "$body" >/dev/null 2>&1 || true
+  fi
+}
+
+# A notification about the run rather than about a commit, so it carries no
+# per-PR key of its own. Urgency stays at notify-send's default: these are facts
+# about this machine, and one that corrects itself in five minutes must not look
+# like an emergency.
+notify_run() {
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send "$1" "$2" >/dev/null 2>&1 || true
   fi
 }
 
@@ -841,6 +889,134 @@ process_pr() {
   esac
 }
 
+# --- Pre-flight: GitHub reachability ----------------------------------------
+# Prints: reachable | unreachable | unauthorized | no-credentials
+#
+# `gh auth token` only reads the keyring, so it answers the credential question
+# with no network at all. `gh api -i user` then answers the reachability question,
+# and `-i` matters: it puts the status line in the output, so a transport failure
+# (no status line at all) is distinguishable from a rejected token (401).
+github_state() {
+  local attempt=1
+  local reply
+  local status
+  if ! gh auth token >/dev/null 2>&1; then
+    printf 'no-credentials\n'
+    return 0
+  fi
+  while [ "$attempt" -le "$NETWORK_ATTEMPTS" ]; do
+    reply=$(timeout "$NETWORK_TIMEOUT" gh api -i user 2>&1) || true
+    status=$(printf '%s\n' "$reply" | awk '/^HTTP\// { code = $2 } END { print code }')
+    case "$status" in
+      '')
+        # No HTTP answer: DNS, the tunnel, or the proxy. Not a credential problem,
+        # and worth retrying because a flap is measured in seconds.
+        ;;
+      2*)
+        printf 'reachable\n'
+        return 0
+        ;;
+      401)
+        printf 'unauthorized\n'
+        return 0
+        ;;
+      *)
+        # 403 is usually a rate limit and 5xx is GitHub. Neither says anything
+        # about the token, and neither is worth a retry three seconds later: a
+        # rate limit clears in minutes and a 5xx outlives the retry window. The
+        # tick is skipped and the next one, five minutes away, asks again.
+        printf 'unreachable\n'
+        return 0
+        ;;
+    esac
+    attempt=$((attempt + 1))
+    if [ "$attempt" -le "$NETWORK_ATTEMPTS" ]; then
+      sleep "$NETWORK_RETRY_DELAY"
+    fi
+  done
+  printf 'unreachable\n'
+}
+
+# Consecutive-run counter in a file. Prints the new count.
+bump_streak() {
+  local file="$1"
+  local count=0
+  if [ -f "$file" ]; then
+    count=$(cat "$file" 2>/dev/null || printf '0')
+  fi
+  case "$count" in
+    '' | *[!0-9]*) count=0 ;;
+  esac
+  count=$((count + 1))
+  printf '%s\n' "$count" >"$file"
+  printf '%s\n' "$count"
+}
+
+# Returns 0 to proceed, 1 when the credentials are unusable, 2 to skip this run
+# because GitHub cannot be reached. A skip is not a failure: nothing is wrong with
+# the pull requests, the token, or the state, and systemd should not report one.
+preflight_auth() {
+  local state
+  local streak
+  local reason
+  local resumed
+  rm -f "$LEGACY_AUTH_ALERT_FILE"
+  state=$(github_state)
+  case "$state" in
+    reachable)
+      rm -f "$AUTH_FAILURE_FILE" "$NETWORK_FAILURE_FILE"
+      # One notice even when both streaks earned their own alert: to the reader
+      # they are one fact, that the loop is running again.
+      resumed=""
+      if [ -f "$AUTH_NOTIFIED_FILE" ]; then
+        resumed="GitHub accepted the stored token"
+        rm -f "$AUTH_NOTIFIED_FILE"
+      fi
+      if [ -f "$NETWORK_NOTIFIED_FILE" ]; then
+        if [ -n "$resumed" ]; then
+          resumed="$resumed and can be reached again"
+        else
+          resumed="GitHub is reachable again"
+        fi
+        rm -f "$NETWORK_NOTIFIED_FILE"
+      fi
+      if [ -n "$resumed" ]; then
+        notify_run "Renovate review automation is running again" \
+          "${resumed}; the review loop resumed."
+      fi
+      return 0
+      ;;
+    unreachable)
+      streak=$(bump_streak "$NETWORK_FAILURE_FILE")
+      rm -f "$AUTH_FAILURE_FILE"
+      if [ "$streak" -ge "$UNREACHABLE_NOTIFY_AFTER" ] && [ ! -f "$NETWORK_NOTIFIED_FILE" ]; then
+        notify_run "Renovate review automation cannot reach GitHub" \
+          "Skipped ${streak} consecutive runs: the network or VPN is down. The token is not the problem."
+        touch "$NETWORK_NOTIFIED_FILE"
+      else
+        printf 'GitHub is unreachable; skipping this run (%s consecutive).\n' "$streak" >&2
+      fi
+      return 2
+      ;;
+    *)
+      streak=$(bump_streak "$AUTH_FAILURE_FILE")
+      rm -f "$NETWORK_FAILURE_FILE"
+      if [ "$state" = "no-credentials" ]; then
+        reason="gh has no token: the keyring is locked or the account is logged out"
+      else
+        reason="GitHub rejected the stored token"
+      fi
+      printf 'ERROR: %s.\n' "$reason" >&2
+      if [ "$streak" -ge "$AUTH_NOTIFY_AFTER" ] && [ ! -f "$AUTH_NOTIFIED_FILE" ]; then
+        notify_run "Renovate review automation is not running" \
+          "${reason}; ${streak} consecutive runs skipped. Run: gh auth login"
+        touch "$AUTH_NOTIFIED_FILE"
+      fi
+      return 1
+      ;;
+  esac
+}
+
 # --- Main -------------------------------------------------------------------
 # Always leave the bot worktree on a clean detached HEAD.
 cleanup() {
@@ -855,6 +1031,7 @@ main() {
   local ENTRY
   local PR
   local SHA
+  local preflight_status
 
   for arg in "$@"; do
     case "$arg" in
@@ -887,18 +1064,16 @@ main() {
 
   trap cleanup EXIT
 
-  # Verify gh authentication before touching anything.
-  if ! gh auth status >/dev/null 2>&1; then
-    echo "ERROR: gh authentication expired or keyring is locked." >&2
-    if [ ! -f "$AUTH_ALERT_FILE" ]; then
-      if command -v notify-send >/dev/null 2>&1; then
-        notify-send -u critical "Renovate Automation Paused" "gh auth expired or keyring locked. Run: gh auth login"
-      fi
-      touch "$AUTH_ALERT_FILE"
-    fi
-    return 1
-  fi
-  rm -f "$AUTH_ALERT_FILE"
+  # Verify GitHub is reachable and the token is accepted before touching anything.
+  # A network failure skips the tick with no comment, no label, and no alert; only
+  # a rejected token is an error.
+  preflight_status=0
+  preflight_auth || preflight_status=$?
+  case "$preflight_status" in
+    0) ;;
+    2) return 0 ;;
+    *) return 1 ;;
+  esac
   prune_state_daily
 
   PRS=$(gh pr list --repo "$REPO" --author "app/renovate" --state open \

@@ -65,6 +65,43 @@ case "${1:-} ${2:-}" in
     if [ -s "$state/open-prs" ]; then cat "$state/open-prs"; fi
     exit 0
     ;;
+  "auth token")
+    if [ -f "$state/fail-auth-token" ]; then
+      printf 'no oauth token found for github.com\n' >&2
+      exit 1
+    fi
+    printf 'gho_stub\n'
+    exit 0
+    ;;
+  "api -i")
+    case "${3:-}" in
+      user)
+        # Count attempts so a test can tell a retried transport failure from a
+        # status answer, which is not retried.
+        calls=$(cat "$state/api-calls" 2>/dev/null || echo 0)
+        printf '%s\n' "$((calls + 1))" > "$state/api-calls"
+        if [ -f "$state/api-401" ]; then
+          printf 'HTTP/2.0 401 Unauthorized\n\n{"message":"Bad credentials"}\n'
+          exit 1
+        fi
+        if [ -f "$state/api-403" ]; then
+          printf 'HTTP/2.0 403 Forbidden\n\n{"message":"API rate limit exceeded"}\n'
+          exit 1
+        fi
+        if [ -f "$state/api-500" ]; then
+          printf 'HTTP/2.0 500 Internal Server Error\n\n{"message":"Server Error"}\n'
+          exit 1
+        fi
+        if [ -f "$state/api-down" ]; then
+          printf 'Get "https://api.github.com/user": dial tcp: lookup api.github.com: Temporary failure in name resolution\n' >&2
+          exit 1
+        fi
+        printf 'HTTP/2.0 200 OK\n\n{"login":"tester"}\n'
+        exit 0
+        ;;
+    esac
+    exit 1
+    ;;
 esac
 exit 0
 STUB
@@ -224,6 +261,101 @@ check 3 "$(comment_count)" "an unreadable comment list suppresses the comment in
 notify_once 811 f00dbab hold "Renovate PR #811 held" "because"
 check 2 "$(wc -l < "$STUB_DIR/notifications")" "a new outcome still notifies despite the unreadable list"
 rm -f "$STUB_DIR/fail-comments"
+
+# --- The pre-flight tells "cannot reach GitHub" from "token rejected"
+# On 2027-01-01 a Mullvad reconnect made `gh auth status` report "the token in
+# keyring is invalid", and the automation announced "Renovate Automation Paused"
+# twice in ten minutes while the token was fine. The keyring read needs no
+# network; only an HTTP answer counts as an answer.
+NETWORK_RETRY_DELAY=0
+NETWORK_ATTEMPTS=2
+
+check reachable "$(github_state)" "a 200 from the API reads as reachable"
+touch "$STUB_DIR/api-down"
+check unreachable "$(github_state)" "a transport error reads as unreachable, not as a bad token"
+rm -f "$STUB_DIR/api-down"
+touch "$STUB_DIR/api-401"
+check unauthorized "$(github_state)" "a 401 reads as unauthorized"
+rm -f "$STUB_DIR/api-401"
+touch "$STUB_DIR/fail-auth-token"
+check no-credentials "$(github_state)" "an unreadable keyring reads as no credentials"
+rm -f "$STUB_DIR/fail-auth-token"
+check reachable "$(github_state)" "the probe recovers when the network does"
+
+# A transport failure is retried; an HTTP status answer is not, because a rate
+# limit clears in minutes and the next tick is five minutes away.
+rm -f "$STUB_DIR/api-calls"
+touch "$STUB_DIR/api-down"
+check unreachable "$(github_state)" "a blackholed connection reads as unreachable"
+check 2 "$(cat "$STUB_DIR/api-calls")" "a missing status line is retried up to the attempt limit"
+rm -f "$STUB_DIR/api-down" "$STUB_DIR/api-calls"
+touch "$STUB_DIR/api-500"
+check unreachable "$(github_state)" "a 5xx reads as unreachable"
+check 1 "$(cat "$STUB_DIR/api-calls")" "a 5xx is not retried three seconds later"
+rm -f "$STUB_DIR/api-500" "$STUB_DIR/api-calls"
+touch "$STUB_DIR/api-403"
+check unreachable "$(github_state)" "a rate limit reads as unreachable"
+check 1 "$(cat "$STUB_DIR/api-calls")" "a rate limit is never retried, which would deepen it"
+rm -f "$STUB_DIR/api-403" "$STUB_DIR/api-calls"
+
+UNREACHABLE_NOTIFY_AFTER=2
+AUTH_NOTIFY_AFTER=2
+base=$(wc -l < "$STUB_DIR/notifications")
+
+touch "$STUB_DIR/api-down"
+expect_status 2 "a network blip skips the run instead of failing it" preflight_auth
+check "$base" "$(wc -l < "$STUB_DIR/notifications")" "a single blip notifies nothing"
+expect_status 2 "a second unreachable run also skips" preflight_auth
+check "$((base + 1))" "$(wc -l < "$STUB_DIR/notifications")" "a sustained outage notifies once"
+contains "$STUB_DIR/notifications" "cannot reach GitHub" "the outage notice names the real problem"
+lacks "$STUB_DIR/notifications" "Run: gh auth login" "the outage notice never sends the maintainer to gh auth login"
+expect_status 2 "a third unreachable run still skips" preflight_auth
+check "$((base + 1))" "$(wc -l < "$STUB_DIR/notifications")" "the outage notice is not repeated"
+rm -f "$STUB_DIR/api-down"
+expect_status 0 "the run proceeds once GitHub answers" preflight_auth
+check "$((base + 2))" "$(wc -l < "$STUB_DIR/notifications")" "recovery is announced once"
+contains "$STUB_DIR/notifications" "running again" "recovery says the loop resumed"
+check 0 "$(ls "$RENOVATE_STATE_DIR"/network-failures 2>/dev/null | wc -l)" "recovery clears the network streak"
+expect_status 0 "a second reachable run proceeds too" preflight_auth
+check "$((base + 2))" "$(wc -l < "$STUB_DIR/notifications")" "recovery is not repeated"
+
+touch "$STUB_DIR/api-401"
+base=$((base + 2))
+expect_status 1 "a rejected token is a failure, not a skip" preflight_auth
+check "$base" "$(wc -l < "$STUB_DIR/notifications")" "one rejection is not yet an alert"
+expect_status 1 "a second rejection is still a failure" preflight_auth
+check "$((base + 1))" "$(wc -l < "$STUB_DIR/notifications")" "the threshold sends exactly one alert"
+contains "$STUB_DIR/notifications" "Run: gh auth login" "the credential alert names the command that helps"
+expect_status 1 "a third rejection keeps failing" preflight_auth
+check "$((base + 1))" "$(wc -l < "$STUB_DIR/notifications")" "the credential alert is not repeated"
+rm -f "$STUB_DIR/api-401"
+expect_status 0 "a token that works again resumes the loop" preflight_auth
+check "$((base + 2))" "$(wc -l < "$STUB_DIR/notifications")" "credential recovery is announced"
+check 0 "$(ls "$RENOVATE_STATE_DIR"/auth-failures 2>/dev/null | wc -l)" "recovery clears the credential streak"
+touch "$STUB_DIR/fail-auth-token"
+expect_status 1 "a locked keyring is a failure, not a skip" preflight_auth
+preflight_auth 2>"$WORK/keyring.err" || true
+contains "$WORK/keyring.err" "keyring is locked" "the keyring failure names the keyring"
+contains "$STUB_DIR/notifications" "keyring is locked" "a keyring that stays locked sends the alert"
+rm -f "$STUB_DIR/fail-auth-token"
+expect_status 0 "the loop resumes when the keyring unlocks" preflight_auth
+
+# Both streaks can hold an alert at once. One run that gets through is one fact to
+# the reader, so it reads as one notice rather than two in the same second.
+touch "$RENOVATE_STATE_DIR/auth-notified" "$RENOVATE_STATE_DIR/network-notified"
+before=$(wc -l < "$STUB_DIR/notifications")
+expect_status 0 "a run with both alerts pending proceeds" preflight_auth
+check "$((before + 1))" "$(wc -l < "$STUB_DIR/notifications")" "both streaks recover with one notice, not two"
+contains "$STUB_DIR/notifications" "accepted the stored token and can be reached again" \
+  "the combined recovery names both halves"
+check 0 "$(ls "$RENOVATE_STATE_DIR"/auth-notified "$RENOVATE_STATE_DIR"/network-notified 2>/dev/null | wc -l)" \
+  "recovery clears both alert markers"
+
+# The marker the pre-2027-01-01 version wrote is removed rather than left behind.
+touch "$RENOVATE_STATE_DIR/auth-alerted"
+expect_status 0 "a run with the legacy marker proceeds" preflight_auth
+check 0 "$(ls "$RENOVATE_STATE_DIR"/auth-alerted 2>/dev/null | wc -l)" \
+  "the legacy auth-alerted marker is removed"
 
 # --- Consecutive deferrals drive the waiting notice threshold --------------
 STATE_FILE="$WORK/deferrals.txt"
