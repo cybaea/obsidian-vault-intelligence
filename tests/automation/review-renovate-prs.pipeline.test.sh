@@ -73,6 +73,25 @@ case "${1:-} ${2:-}" in
     # Refreshing the waiting notice in place. Not a new comment.
     printf '%s\n' "$*" >> "$state/graphql-edits"
     ;;
+  "auth token")
+    # Keyring read: no network, so this works while the tunnel is down.
+    if [ -f "$state/fail-auth-token" ]; then
+      printf 'no oauth token found for github.com\n' >&2
+      exit 1
+    fi
+    printf 'gho_stub\n'
+    ;;
+  "api -i")
+    if [ -f "$state/api-401" ]; then
+      printf 'HTTP/2.0 401 Unauthorized\n\n{"message":"Bad credentials"}\n'
+      exit 1
+    fi
+    if [ -f "$state/api-down" ]; then
+      printf 'Get "https://api.github.com/user": dial tcp: lookup api.github.com: Temporary failure in name resolution\n' >&2
+      exit 1
+    fi
+    printf 'HTTP/2.0 200 OK\n\n{"login":"tester"}\n'
+    ;;
   "pr merge")
     printf '%s\n' "$*" >> "$state/merges"
     # NO_MERGE=1 simulates gh pr merge --auto queueing without merging.
@@ -165,6 +184,15 @@ contains() {
   else
     printf 'FAIL %s (missing %s in %s)\n' "$label" "$needle" "$file" >&2
     FAILURES=$((FAILURES + 1))
+  fi
+}
+
+# Lines in a file that may not exist yet, without a redirection error.
+count_lines() {
+  if [ -f "$1" ]; then
+    wc -l <"$1"
+  else
+    printf '0\n'
   fi
 }
 
@@ -436,6 +464,37 @@ done
 check 0 "$(cat "$STUB_DIR/comment-count" 2>/dev/null || echo 0)" "an unreadable comment list posts nothing, however long the outage lasts"
 contains "$WORK/run12-1.log" "could not read the comments" "the outage is reported in the log instead"
 rm -f "$STUB_DIR/fail-comments"
+
+# --- Scenario 13: an unreachable GitHub skips the tick, a rejected token fails -
+# On 2027-01-01 two Mullvad reconnects made `gh auth status` fail with "the token
+# in keyring is invalid", so the automation announced "Renovate Automation Paused"
+# and exited 1 while the token was fine. Now a network failure is a skip and only
+# HTTP 401 is an error.
+reset_stub "$PR" "$SHA" \
+  "$LOW_DEPS_VERDICT" \
+  "$GOOD_AUDIT" \
+  '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"1111111111111111111111111111111111111111","statusCheckRollup":[{"name":"lint","status":"COMPLETED","conclusion":"SUCCESS"}]}'
+export RENOVATE_STATE_DIR="$WORK/state13"
+touch "$STUB_DIR/api-down"
+
+status=0
+NETWORK_RETRY_DELAY=0 AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run13a.log" 2>&1 || status=$?
+check 0 "$status" "an unreachable GitHub skips the tick with a zero exit"
+check 0 "$(count_lines "$STUB_DIR/goose-runs")" "an unreachable GitHub runs no review"
+check 0 "$(cat "$STUB_DIR/comment-count" 2>/dev/null || echo 0)" "an unreachable GitHub posts nothing"
+check 0 "$(count_lines "$STUB_DIR/notifications")" "a short outage notifies nothing"
+contains "$WORK/run13a.log" "GitHub is unreachable" "the skip says why in the log"
+check 0 "$(count_lines "$RENOVATE_STATE_DIR/reviewed.txt")" "an unreachable GitHub records no outcome for the commit"
+
+rm -f "$STUB_DIR/api-down"
+touch "$STUB_DIR/api-401"
+status=0
+AUTH_NOTIFY_AFTER=1 NETWORK_RETRY_DELAY=0 AUTO_MERGE_LEVELS="low low-deps" "$RUNNER" > "$WORK/run13b.log" 2>&1 || status=$?
+check 1 "$status" "a rejected token fails the run"
+check 0 "$(count_lines "$STUB_DIR/goose-runs")" "a rejected token runs no review"
+contains "$WORK/run13b.log" "GitHub rejected the stored token" "the failure names the token, not the keyring"
+contains "$STUB_DIR/notifications" "is not running" "the credential alert is sent after the threshold"
+rm -f "$STUB_DIR/api-401"
 
 if [ "$FAILURES" -ne 0 ]; then
   printf '%d pipeline test failure(s)\n' "$FAILURES" >&2

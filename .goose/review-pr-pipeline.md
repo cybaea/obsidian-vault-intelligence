@@ -6,9 +6,12 @@ outcome of each commit, and reports every outcome back on the pull request.
 
 ## Phases
 
-0. The pre-flight gate makes one `gh pr view` call before anything else. A PR that
-   is closed, moved, a draft, still waiting for GitHub to compute mergeability, or
-   still waiting on CI is deferred for the cost of that call and nothing more.
+0. The pre-flight gate first asks two separate questions: whether `gh` holds a token
+   (a keyring read, no network) and whether GitHub answers (`gh api -i user`, where the
+   status line distinguishes 401 from no answer at all). It then makes one `gh pr view`
+   call. A PR that is closed, moved, a draft, still waiting for GitHub to compute
+   mergeability, or still waiting on CI is deferred for the cost of that call and nothing
+   more.
 1. `review-pr.yaml` (`deepseek-v4.1-flash`) rebases the PR locally, runs `npm ci`, build,
    test, lint and docs, reloads the plugin in the `Allan-Dev` vault, posts a review
    comment once per commit, and writes `/tmp/goose-verdict-<pr>.json`.
@@ -97,6 +100,13 @@ same commit.
   reviewed; a dropped entry costs at most one re-review.
 - `notified.txt`: `pr:sha:kind`, so desktop notifications are sent once per outcome.
 - `pruned`: the date of the last state prune, so the extra listing call runs once a day.
+- `auth-failures` and `network-failures`: consecutive-run counters for the pre-flight.
+  `auth-failures` counts runs where the token was missing or rejected; the third in a row
+  sends one desktop notification, and a run that gets through sends a recovery notice and
+  clears the counter. `network-failures` counts runs that could not reach GitHub at all;
+  those are silent for five of them, because the timer retries in five minutes, and the
+  sixth (thirty minutes) sends one notice that names the network rather than the token.
+  The matching `*-notified` markers keep each notice to one per streak.
 - `pr-*.log` and `audit-*.log`: goose transcripts, pruned after 60 days.
 
 `--retry-held` re-evaluates PRs recorded as `held`, which is useful after widening the
@@ -134,3 +144,25 @@ install -m 0755 scripts/review-renovate-prs.sh ~/.local/bin/review-renovate-prs.
 `tests/automation/review-renovate-prs.pipeline.test.sh` rehearses the whole ladder with
 stubbed `goose`, `gh`, and `git`, including the 805 and 806 cases and the deferral that
 PR #865 exposed. Both run as part of `npm test`.
+
+## When GitHub cannot be reached
+
+2027-01-01: two Mullvad reconnects of about a minute each made `gh auth status` exit
+non-zero, and that check reports a transport error as "the token in keyring is invalid".
+The automation announced "Renovate Automation Paused", exited 1, and did so twice in ten
+minutes while the token was fine; `rclone` and `syncthing` logged the same DNS failure in
+those seconds, and GitHub's status API recorded no incident. The lesson is that
+`gh auth status` answers two questions with one verdict, and one of them needs no network:
+
+- `gh auth token` reads the keyring. It fails only when the keyring is locked or the
+  account is logged out, and it works with the tunnel down.
+- `gh api -i user` asks GitHub. `-i` prints the status line, so a 401 is a rejected token
+  and no status line at all is a network failure. Only the missing-status case is retried,
+  three times about three seconds apart, because a DNS or tunnel flap is measured in
+  seconds; a 403 or 5xx answer skips the tick instead, since a rate limit clears in minutes
+  and retrying it would deepen it. Each attempt is bounded by `timeout` (ten seconds), so a
+  connection that is dropped rather than refused cannot outlast the five-minute timer.
+
+`preflight_auth` returns 0 to proceed, 1 when the credentials are unusable, and 2 to skip
+the tick. A skip exits zero and says nothing on the pull request, because nothing is wrong
+with the pull request.
